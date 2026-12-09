@@ -15,7 +15,6 @@ fi
 
 echo "Rolling back to $LATEST"
 
-# Preserve current secrets and data
 TMP_ENV=""
 TMP_DATA=""
 if [[ -f "$APP_DIR/backend/.env" ]]; then
@@ -27,9 +26,21 @@ if [[ -d "$APP_DIR/backend/data" ]]; then
   cp -a "$APP_DIR/backend/data" "$TMP_DATA/"
 fi
 
-# Replace only after backup is confirmed to exist
-rm -rf "$APP_DIR"
-cp -a "$LATEST" "$APP_DIR"
+# Keep current aside until copy succeeds
+CURRENT_ASIDE=""
+if [[ -d "$APP_DIR" ]]; then
+  CURRENT_ASIDE="$APP_DIR.rollback-aside"
+  mv "$APP_DIR" "$CURRENT_ASIDE"
+fi
+
+if ! cp -a "$LATEST" "$APP_DIR"; then
+  echo "ERROR: Failed to restore backup"
+  if [[ -n "$CURRENT_ASIDE" && -d "$CURRENT_ASIDE" ]]; then
+    mv "$CURRENT_ASIDE" "$APP_DIR" || echo "CRITICAL: Could not restore current release. It remains at $CURRENT_ASIDE"
+  fi
+  exit 1
+fi
+rm -rf "$CURRENT_ASIDE"
 
 if [[ -n "$TMP_ENV" ]]; then
   cp -a "$TMP_ENV" "$APP_DIR/backend/.env"
@@ -41,16 +52,14 @@ if [[ -n "$TMP_DATA" ]]; then
   rm -rf "$TMP_DATA"
 fi
 
-sudo chown -R deploy:deploy "$APP_DIR" || true
-
 if [[ ! -f /etc/systemd/system/shortline-new.service ]]; then
   echo "ERROR: shortline-new.service missing"
   exit 1
 fi
 
-sudo systemctl restart shortline-new
+sudo /usr/bin/systemctl restart shortline-new
 sleep 4
-if ! sudo systemctl is-active --quiet shortline-new; then
+if ! sudo /usr/bin/systemctl is-active --quiet shortline-new; then
   echo "ERROR: shortline-new failed to start after rollback"
   exit 1
 fi

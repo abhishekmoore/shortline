@@ -10,6 +10,7 @@ BACKUP_ROOT="/opt/backups"
 LOCK="/tmp/shortline-deploy.lock"
 STAMP=$(date +%F-%H%M%S)
 STAGING="/tmp/shortline-staging-$STAMP"
+PREVIOUS=""
 
 exec 9>"$LOCK"
 if ! flock -n 9; then
@@ -25,13 +26,17 @@ if systemctl is-active --quiet shortline 2>/dev/null; then
   exit 1
 fi
 
-# Ensure backup root exists
+# Systemd unit must exist before any replacement
+if [[ ! -f /etc/systemd/system/shortline-new.service ]]; then
+  echo "ERROR: shortline-new.service not installed. Run bootstrap once as root first."
+  exit 1
+fi
+
 mkdir -p "$BACKUP_ROOT"
 
-# Preserve persistent data before any replacement
+# Preserve persistent data (logs live outside APP_DIR and are left untouched)
 TMP_ENV=""
 TMP_DATA=""
-TMP_LOGS=""
 if [[ -f "$APP_DIR/backend/.env" ]]; then
   TMP_ENV=$(mktemp)
   cp -a "$APP_DIR/backend/.env" "$TMP_ENV"
@@ -40,29 +45,27 @@ if [[ -d "$APP_DIR/backend/data" ]]; then
   TMP_DATA=$(mktemp -d)
   cp -a "$APP_DIR/backend/data" "$TMP_DATA/"
 fi
-if [[ -d /var/log/shortline ]]; then
-  TMP_LOGS=$(mktemp -d)
-  cp -a /var/log/shortline "$TMP_LOGS/" 2>/dev/null || true
-fi
 
-# Backup existing tree if it has content. Fail hard if backup fails.
+# Backup existing tree if present. Fail hard. deploy owns these paths after bootstrap.
 if [[ -d "$APP_DIR" && -n "$(ls -A "$APP_DIR" 2>/dev/null || true)" ]]; then
   echo "Backing up existing $APP_DIR"
-  if ! sudo cp -a "$APP_DIR" "$BACKUP_ROOT/shortline-new-$STAMP"; then
-    echo "ERROR: Backup failed. Aborting deployment. Existing directory left untouched."
+  if ! cp -a "$APP_DIR" "$BACKUP_ROOT/shortline-new-$STAMP"; then
+    echo "ERROR: Backup failed. Aborting. Existing directory left untouched."
     exit 1
   fi
   echo "Backup created: $BACKUP_ROOT/shortline-new-$STAMP"
 fi
 
-# Clone into staging. Never delete APP_DIR until staging is ready.
+# Clone and build in staging
 rm -rf "$STAGING"
-git clone --depth 1 https://github.com/abhishekmoore/shortline.git "$STAGING"
+if ! git clone --depth 1 https://github.com/abhishekmoore/shortline.git "$STAGING"; then
+  echo "ERROR: Clone failed"
+  exit 1
+fi
 cd "$STAGING"
 git fetch --depth 1 origin "$DEPLOY_SHA"
 git checkout "$DEPLOY_SHA"
 
-# Build in staging
 cd "$STAGING/backend"
 npm install
 npm run build
@@ -83,36 +86,55 @@ if [[ -n "$TMP_DATA" ]]; then
   rm -rf "$TMP_DATA"
 fi
 
-# Atomic replace: only after staging build succeeded
+# Recoverable swap: keep previous release until health check passes
 if [[ -d "$APP_DIR" ]]; then
-  mv "$APP_DIR" "$APP_DIR.old-$STAMP"
+  PREVIOUS="$APP_DIR.previous-$STAMP"
+  if ! mv "$APP_DIR" "$PREVIOUS"; then
+    echo "ERROR: Could not move current release aside. Aborting."
+    exit 1
+  fi
 fi
-mv "$STAGING" "$APP_DIR"
-rm -rf "$APP_DIR.old-$STAMP" 2>/dev/null || true
-
-# Ownership
-sudo chown -R deploy:deploy "$APP_DIR" || chown -R deploy:deploy "$APP_DIR"
-
-# Ensure systemd unit exists before restart
-if [[ ! -f /etc/systemd/system/shortline-new.service ]]; then
-  echo "ERROR: shortline-new.service not installed. Run bootstrap once as root first."
+if ! mv "$STAGING" "$APP_DIR"; then
+  echo "ERROR: Could not move staging into place."
+  if [[ -n "$PREVIOUS" && -d "$PREVIOUS" ]]; then
+    mv "$PREVIOUS" "$APP_DIR" || echo "CRITICAL: Failed to restore previous release. Previous is at $PREVIOUS"
+  fi
   exit 1
 fi
 
-# Restart (does not call START / does not place orders)
-sudo systemctl daemon-reload
-sudo systemctl enable shortline-new
-sudo systemctl restart shortline-new
+# Restart and verify. Roll back on failure.
+restart_ok=true
+sudo /usr/bin/systemctl daemon-reload || restart_ok=false
+sudo /usr/bin/systemctl enable shortline-new || restart_ok=false
+sudo /usr/bin/systemctl restart shortline-new || restart_ok=false
 sleep 4
-if ! sudo systemctl is-active --quiet shortline-new; then
-  echo "ERROR: shortline-new failed to start"
-  sudo systemctl status shortline-new --no-pager || true
+if ! sudo /usr/bin/systemctl is-active --quiet shortline-new; then
+  restart_ok=false
+fi
+if ! curl -fsS http://127.0.0.1:8080/health >/dev/null; then
+  restart_ok=false
+fi
+
+if [[ "$restart_ok" != true ]]; then
+  echo "ERROR: Service or health check failed. Attempting automatic rollback."
+  if [[ -n "$PREVIOUS" && -d "$PREVIOUS" ]]; then
+    rm -rf "$APP_DIR"
+    if mv "$PREVIOUS" "$APP_DIR"; then
+      sudo /usr/bin/systemctl restart shortline-new || true
+      echo "Previous release restored at $APP_DIR"
+    else
+      echo "CRITICAL: Automatic rollback failed. Previous release remains at $PREVIOUS"
+      echo "Backup remains at $BACKUP_ROOT/shortline-new-$STAMP"
+    fi
+  else
+    echo "No previous release to restore. Backup (if any) remains in $BACKUP_ROOT"
+  fi
   exit 1
 fi
 
-if ! curl -fsS http://127.0.0.1:8080/health; then
-  echo "ERROR: Health check failed"
-  exit 1
+# Only remove previous release after health check passed
+if [[ -n "$PREVIOUS" && -d "$PREVIOUS" ]]; then
+  rm -rf "$PREVIOUS"
 fi
 
 echo "Deployment complete. SHA=$DEPLOY_SHA"
