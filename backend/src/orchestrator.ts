@@ -124,10 +124,25 @@ export class Orchestrator {
           });
 
           if (decision.approved && this.tradingEnabled) {
-            logger.info({ symbol: plan.symbol, quantity: plan.quantity }, "Risk approved — execution path ready");
-            // Uncomment the line below only after you have verified the system with testnet or small size
-            // const result = await this.execution.executeShort(plan);
-            // if (result.success) logger.info({ result }, "Trade executed");
+            if (!this.db.tryAcquirePositionLock("orchestrator")) {
+              logger.warn({ symbol: plan.symbol }, "Position lock held — skipping entry");
+              continue;
+            }
+            try {
+              const result = await this.execution.executeShort(plan);
+              if (result.success) {
+                logger.info({ result }, "Trade executed and protected");
+                this.openPositionCount = await this.positions.getOpenPositionCount();
+              } else {
+                logger.warn({ result }, "Execution did not complete successfully");
+              }
+            } finally {
+              const exposure = this.positions.hasUnresolvedExposure();
+              const liveCount = await this.positions.getOpenPositionCount();
+              if (!exposure && liveCount === 0) {
+                this.db.releasePositionLock();
+              }
+            }
           }
         }
 
