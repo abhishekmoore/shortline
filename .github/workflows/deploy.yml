@@ -54,6 +54,10 @@ jobs:
           KEY: ${{ runner.temp }}/shortline_deploy_key
         run: |
           set -euo pipefail
+          if [[ ! "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "ERROR: commit SHA must be exactly 40 hexadecimal characters"
+            exit 1
+          fi
           echo "Deploying commit: $DEPLOY_SHA"
           scp -i "$KEY" -P "$VPS_SSH_PORT" \
             -o StrictHostKeyChecking=yes \
