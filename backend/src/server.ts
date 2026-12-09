@@ -84,7 +84,7 @@ app.post("/admin/emergency-close", requireAuth, async (req, res) => {
     return res.status(400).json({ error: "confirmation_required", message: "Send { symbol, confirm: 'CLOSE' }" });
   }
   const result = await positions.emergencyClose(symbol);
-  res.json({ ok: result, symbol });
+  res.json(result);
 });
 
 app.listen(config.APP_PORT, () => {
