@@ -26,7 +26,7 @@ export class PositionManager {
         eventId: crypto.randomUUID(),
         severity: "info",
         component: "position-manager",
-        message: "Startup reconciliation",
+        message: "Reconciliation",
         correlationId,
         data: { openPositions: openPositions.length, openOrders: orders.length },
       });
@@ -38,10 +38,18 @@ export class PositionManager {
         `).run(p.product_symbol || p.symbol, Math.abs(parseFloat(p.size || "0")), parseFloat(p.entry_price || "0"));
       }
 
+      const openSymbols = new Set(openPositions.map((p: any) => p.product_symbol || p.symbol));
+      const dbOpen = this.db.db.prepare(`SELECT symbol FROM positions WHERE status = 'open'`).all() as { symbol: string }[];
+      for (const row of dbOpen) {
+        if (!openSymbols.has(row.symbol)) {
+          this.db.db.prepare(`UPDATE positions SET status = 'closed', closed_at = CURRENT_TIMESTAMP WHERE symbol = ? AND status = 'open'`).run(row.symbol);
+        }
+      }
+
       return {
         openPositions: openPositions.length,
         unresolvedOrders: orders.length,
-        flat: openPositions.length === 0,
+        flat: openPositions.length === 0 && orders.length === 0,
       };
     } catch (err) {
       logger.error(err, "Reconciliation failed");
@@ -49,19 +57,67 @@ export class PositionManager {
     }
   }
 
-  async verifyProtectiveOrders(productId: number, expectedSize: number): Promise<{ slPresent: boolean; tpPresent: boolean }> {
+  async verifyProtectiveOrders(productId: number, expectedSize: number): Promise<{ slPresent: boolean; tpPresent: boolean; slSize?: number; tpSize?: number }> {
     try {
       const orders = await this.delta.getOpenOrders(productId);
-      const sl = orders.some((o: any) => o.stop_order_type === "stop_loss_order" && o.reduce_only === "true");
-      const tp = orders.some((o: any) => o.stop_order_type === "take_profit_order" && o.reduce_only === "true");
-      return { slPresent: sl, tpPresent: tp };
+      const sl = orders.find((o: any) => o.stop_order_type === "stop_loss_order" && o.reduce_only === "true");
+      const tp = orders.find((o: any) => o.stop_order_type === "take_profit_order" && o.reduce_only === "true");
+      return {
+        slPresent: !!sl,
+        tpPresent: !!tp,
+        slSize: sl ? parseFloat(sl.size || "0") : undefined,
+        tpSize: tp ? parseFloat(tp.size || "0") : undefined,
+      };
     } catch {
       return { slPresent: false, tpPresent: false };
     }
   }
 
-  async emergencyClose(symbol: string): Promise<boolean> {
+  async emergencyClose(symbol: string): Promise<{ success: boolean; remaining: number; error?: string }> {
     logger.warn({ symbol }, "Emergency close initiated");
-    return false;
+    try {
+      const positions = await this.delta.getPositions();
+      const pos = positions.find((p: any) => (p.product_symbol || p.symbol) === symbol);
+      const size = Math.abs(parseFloat(pos?.size || "0"));
+      if (size <= 0) {
+        return { success: true, remaining: 0 };
+      }
+
+      const product = await this.delta.getProductBySymbol(symbol);
+      if (!product) return { success: false, remaining: size, error: "PRODUCT_NOT_FOUND" };
+
+      await this.delta.placeOrder({
+        product_id: product.id,
+        size,
+        side: "buy",
+        order_type: "market_order",
+        reduce_only: "true",
+        time_in_force: "ioc",
+        client_order_id: `emg-${crypto.randomUUID().slice(0, 8)}`,
+      });
+
+      await new Promise((r) => setTimeout(r, 1500));
+      const after = await this.delta.getPositions();
+      const remaining = Math.abs(parseFloat(after.find((p: any) => (p.product_symbol || p.symbol) === symbol)?.size || "0"));
+
+      if (remaining > 0) {
+        return { success: false, remaining, error: "PARTIAL_OR_FAILED_CLOSE" };
+      }
+
+      this.db.db.prepare(`UPDATE positions SET status = 'closed', closed_at = CURRENT_TIMESTAMP WHERE symbol = ? AND status = 'open'`).run(symbol);
+      return { success: true, remaining: 0 };
+    } catch (err: any) {
+      logger.error(err, "Emergency close failed");
+      return { success: false, remaining: -1, error: err.message || "EMERGENCY_CLOSE_FAILED" };
+    }
+  }
+
+  hasUnresolvedExposure(): boolean {
+    try {
+      const open = this.db.db.prepare(`SELECT COUNT(*) as c FROM positions WHERE status = 'open'`).get() as { c: number };
+      return open.c > 0;
+    } catch {
+      return true;
+    }
   }
 }
