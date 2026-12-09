@@ -1,0 +1,17 @@
+[Unit]
+Description=SHORTLINE Live Trading System
+After=network.target
+
+[Service]
+Type=simple
+User=shortline
+WorkingDirectory=/opt/shortline/backend
+EnvironmentFile=/opt/shortline/backend/.env
+ExecStart=/usr/bin/node dist/server.js
+Restart=always
+RestartSec=5
+StandardOutput=append:/var/log/shortline/app.log
+StandardError=append:/var/log/shortline/error.log
+
+[Install]
+WantedBy=multi-user.target
