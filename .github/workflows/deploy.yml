@@ -32,7 +32,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP"
           printf '%s' "$KEY_B64" | base64 -d > "$RUNNER_TEMP/shortline_deploy_key"
           chmod 600 "$RUNNER_TEMP/shortline_deploy_key"
-          # Validate without printing the private key
           ssh-keygen -y -f "$RUNNER_TEMP/shortline_deploy_key" > /dev/null
           echo "SSH private key decoded and validated"
 
@@ -46,7 +45,7 @@ jobs:
           chmod 644 ~/.ssh/known_hosts
           echo "Known hosts installed"
 
-      - name: Deploy
+      - name: Deliver scripts and deploy
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
@@ -59,13 +58,13 @@ jobs:
           scp -i "$KEY" -P "$VPS_SSH_PORT" \
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
-            deploy/deploy.sh deploy/rollback.sh \
+            deploy/bootstrap.sh deploy/deploy.sh deploy/rollback.sh \
             "$VPS_USER@$VPS_HOST:/tmp/"
           ssh -i "$KEY" -p "$VPS_SSH_PORT" \
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
             "$VPS_USER@$VPS_HOST" \
-            "chmod +x /tmp/deploy.sh && DEPLOY_SHA='$DEPLOY_SHA' /tmp/deploy.sh"
+            "chmod +x /tmp/deploy.sh /tmp/rollback.sh /tmp/bootstrap.sh && DEPLOY_SHA='$DEPLOY_SHA' /tmp/deploy.sh"
           echo "Deployment finished for $DEPLOY_SHA"
 
       - name: Cleanup private key
