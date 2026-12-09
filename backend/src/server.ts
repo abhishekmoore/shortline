@@ -1,0 +1,92 @@
+import express from "express";
+import cookieParser from "cookie-parser";
+import rateLimit from "express-rate-limit";
+import { config } from "./config.js";
+import { logger } from "./logger.js";
+import { Orchestrator } from "./orchestrator.js";
+import { getAdminHash, verifyPassword, createSession, getSession, destroySession } from "./auth.js";
+import { DeltaClient } from "./delta/client.js";
+import { PositionManager } from "./position/manager.js";
+import { DatabaseManager } from "./db/schema.js";
+
+const app = express();
+app.use(express.json());
+app.use(cookieParser());
+app.use(rateLimit({ windowMs: 15 * 60 * 1000, max: 300 }));
+
+const orchestrator = new Orchestrator();
+const delta = new DeltaClient();
+const db = new DatabaseManager();
+const positions = new PositionManager(delta, db);
+
+function requireAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const sid = req.cookies?.sid;
+  if (!sid || !getSession(sid)) return res.status(401).json({ error: "unauthorized" });
+  next();
+}
+
+app.get("/health", (_req, res) => {
+  res.json({ status: "ok", tradingMode: config.TRADING_MODE, uptime: process.uptime() });
+});
+
+app.post("/admin/login", async (req, res) => {
+  const { username, password } = req.body || {};
+  if (username !== config.ADMIN_USERNAME) return res.status(401).json({ error: "invalid_credentials" });
+  const hash = await getAdminHash();
+  if (!(await verifyPassword(password, hash))) return res.status(401).json({ error: "invalid_credentials" });
+
+  const sid = createSession(username);
+  res.cookie("sid", sid, { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "strict", maxAge: 86400000 });
+  res.json({ ok: true });
+});
+
+app.post("/admin/logout", (req, res) => {
+  if (req.cookies?.sid) destroySession(req.cookies.sid);
+  res.clearCookie("sid");
+  res.json({ ok: true });
+});
+
+app.post("/admin/start", requireAuth, (_req, res) => {
+  orchestrator.start();
+  res.json({ ok: true });
+});
+
+app.post("/admin/stop", requireAuth, (_req, res) => {
+  orchestrator.stop();
+  res.json({ ok: true });
+});
+
+app.get("/admin/status", requireAuth, (_req, res) => {
+  res.json(orchestrator.getStatus());
+});
+
+app.get("/admin/candles/:symbol", requireAuth, async (req, res) => {
+  try {
+    const candles = await delta.getCandles(req.params.symbol, "15m");
+    res.json(Array.isArray(candles) ? candles.slice(-120) : []);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.get("/admin/wallet", requireAuth, async (_req, res) => {
+  try {
+    const balances = await delta.getWalletBalances();
+    res.json(balances);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.post("/admin/emergency-close", requireAuth, async (req, res) => {
+  const { symbol, confirm } = req.body || {};
+  if (confirm !== "CLOSE") {
+    return res.status(400).json({ error: "confirmation_required", message: "Send { symbol, confirm: 'CLOSE' }" });
+  }
+  const result = await positions.emergencyClose(symbol);
+  res.json({ ok: result, symbol });
+});
+
+app.listen(config.APP_PORT, () => {
+  logger.info({ port: config.APP_PORT }, "SHORTLINE backend listening");
+});
