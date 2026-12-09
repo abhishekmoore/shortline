@@ -1,0 +1,126 @@
+import crypto from "crypto";
+import { config } from "../config.js";
+import { logger } from "../logger.js";
+
+export interface DeltaProduct {
+  id: number;
+  symbol: string;
+  description?: string;
+  contract_type: string;
+  state: string;
+  trading_status?: string;
+  tick_size?: string;
+  contract_value?: string;
+  notional_type?: string;
+  minimum_order_size?: string;
+  quantity_precision?: number;
+  price_precision?: number;
+  initial_margin?: string;
+  maintenance_margin?: string;
+  max_leverage?: number;
+  settlement_time?: string;
+  expiry_time?: string;
+}
+
+export class DeltaClient {
+  private baseUrl = config.DELTA_API_BASE_URL.replace(/\/$/, "");
+
+  private sign(method: string, path: string, query = "", body = ""): { timestamp: string; signature: string } {
+    const timestamp = Math.floor(Date.now() / 1000).toString();
+    const signatureData = `${method.toUpperCase()}${timestamp}${path}${query}${body}`;
+    const signature = crypto.createHmac("sha256", config.DELTA_API_SECRET).update(signatureData).digest("hex");
+    return { timestamp, signature };
+  }
+
+  private async request<T>(method: string, path: string, body?: unknown, query?: Record<string, string | number>): Promise<T> {
+    const qs = query ? "?" + new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)])).toString() : "";
+    const payload = body ? JSON.stringify(body) : "";
+    const { timestamp, signature } = this.sign(method, path, qs, payload);
+
+    const headers: Record<string, string> = {
+      "api-key": config.DELTA_API_KEY,
+      timestamp,
+      signature,
+      "Content-Type": "application/json",
+      "User-Agent": "shortline/0.1.0",
+    };
+
+    const url = `${this.baseUrl}${path}${qs}`;
+    const res = await fetch(url, { method, headers, body: payload || undefined });
+    const json = await res.json().catch(() => ({}));
+
+    if (!res.ok || json.success === false) {
+      logger.error({ path, status: res.status, response: json }, "Delta API error");
+      throw new Error(`Delta API error: ${JSON.stringify(json.error || json.message || json)}`);
+    }
+    return (json.result ?? json) as T;
+  }
+
+  async getProducts(): Promise<DeltaProduct[]> {
+    return this.request<DeltaProduct[]>("GET", "/v2/products");
+  }
+
+  async getProductBySymbol(symbol: string): Promise<DeltaProduct | null> {
+    try {
+      return await this.request<DeltaProduct>("GET", `/v2/products/${symbol}`);
+    } catch {
+      return null;
+    }
+  }
+
+  async getTickers(): Promise<any[]> {
+    return this.request("GET", "/v2/tickers");
+  }
+
+  async getTicker(symbol: string): Promise<any> {
+    return this.request("GET", `/v2/tickers/${symbol}`);
+  }
+
+  async getCandles(symbol: string, resolution: string, start?: number, end?: number): Promise<any[]> {
+    const query: Record<string, string | number> = { symbol, resolution };
+    if (start) query.start = start;
+    if (end) query.end = end;
+    return this.request("GET", "/v2/history/candles", undefined, query);
+  }
+
+  async getWalletBalances(): Promise<any[]> {
+    return this.request("GET", "/v2/wallet/balances");
+  }
+
+  async getPositions(): Promise<any[]> {
+    return this.request("GET", "/v2/positions/margined");
+  }
+
+  async getOpenOrders(productId?: number): Promise<any[]> {
+    const query: Record<string, string | number> = { state: "open" };
+    if (productId) query.product_id = productId;
+    return this.request("GET", "/v2/orders", undefined, query);
+  }
+
+  async placeOrder(order: {
+    product_id: number;
+    size: number | string;
+    side: "buy" | "sell";
+    order_type: "market_order" | "limit_order";
+    limit_price?: string;
+    reduce_only?: "true" | "false";
+    stop_order_type?: "stop_loss_order" | "take_profit_order";
+    stop_price?: string;
+    client_order_id?: string;
+    time_in_force?: "gtc" | "ioc";
+  }): Promise<any> {
+    return this.request("POST", "/v2/orders", order);
+  }
+
+  async cancelOrder(id: number | string): Promise<any> {
+    return this.request("DELETE", "/v2/orders", { id });
+  }
+
+  async setLeverage(productId: number, leverage: number): Promise<any> {
+    return this.request("POST", "/v2/orders/leverage", { product_id: productId, leverage });
+  }
+
+  async getProfile(): Promise<any> {
+    return this.request("GET", "/v2/profile");
+  }
+}
