@@ -4,13 +4,23 @@ import { PositionManager } from "../position/manager.js";
 import { logger, logEvent } from "../logger.js";
 import crypto from "crypto";
 
+export interface ExecutionResult {
+  success: boolean;
+  orderId?: string;
+  fillPrice?: number;
+  filledQuantity?: number;
+  error?: string;
+  protected?: boolean;
+  partial?: boolean;
+}
+
 export class ExecutionEngine {
   constructor(
     private client: DeltaClient,
     private positions: PositionManager
   ) {}
 
-  async executeShort(plan: TradePlan): Promise<{ success: boolean; orderId?: string; fillPrice?: number; error?: string; protected?: boolean }> {
+  async executeShort(plan: TradePlan): Promise<ExecutionResult> {
     const correlationId = crypto.randomUUID();
 
     logEvent({
@@ -20,7 +30,7 @@ export class ExecutionEngine {
       message: "Attempting SHORT entry",
       symbol: plan.symbol,
       correlationId,
-      data: { quantity: plan.quantity, leverage: plan.leverage, clientOrderId: plan.clientOrderId },
+      data: { requestedQty: plan.quantity, leverage: plan.leverage, clientOrderId: plan.clientOrderId },
     });
 
     try {
@@ -35,16 +45,20 @@ export class ExecutionEngine {
         time_in_force: "ioc",
       });
 
-      const filled = entryOrder?.state === "closed" || (entryOrder?.filled_size && parseFloat(entryOrder.filled_size) > 0);
-      if (!filled) {
-        return { success: false, error: "ENTRY_NOT_FILLED" };
+      const filledQty = parseFloat(entryOrder?.filled_size || entryOrder?.size || "0");
+      const state = entryOrder?.state;
+      const isFilled = state === "closed" || filledQty > 0;
+
+      if (!isFilled || filledQty <= 0) {
+        return { success: false, error: "ENTRY_NOT_FILLED", filledQuantity: 0 };
       }
 
       const fillPrice = parseFloat(entryOrder.average_fill_price || plan.entryPrice);
+      const partial = filledQty < plan.quantity;
 
       await this.client.placeOrder({
         product_id: plan.productId,
-        size: plan.quantity,
+        size: filledQty,
         side: "buy",
         order_type: "market_order",
         reduce_only: "true",
@@ -55,7 +69,7 @@ export class ExecutionEngine {
 
       await this.client.placeOrder({
         product_id: plan.productId,
-        size: plan.quantity,
+        size: filledQty,
         side: "buy",
         order_type: "limit_order",
         limit_price: plan.takeProfit.toString(),
@@ -65,18 +79,18 @@ export class ExecutionEngine {
         client_order_id: `${plan.clientOrderId}-tp`,
       });
 
-      const protection = await this.positions.verifyProtectiveOrders(plan.productId, plan.quantity);
+      const protection = await this.positions.verifyProtectiveOrders(plan.productId, filledQty);
       if (!protection.slPresent || !protection.tpPresent) {
         logEvent({
           eventId: crypto.randomUUID(),
           severity: "critical",
           component: "execution",
-          message: "Protective orders not confirmed",
+          message: "Protective orders not confirmed for filled quantity",
           symbol: plan.symbol,
           correlationId,
-          data: protection,
+          data: { ...protection, filledQty },
         });
-        return { success: false, error: "PROTECTIVE_ORDERS_NOT_CONFIRMED", fillPrice };
+        return { success: false, error: "PROTECTIVE_ORDERS_NOT_CONFIRMED", fillPrice, filledQuantity: filledQty, partial };
       }
 
       logEvent({
@@ -86,10 +100,17 @@ export class ExecutionEngine {
         message: "SHORT position opened and protected",
         symbol: plan.symbol,
         correlationId,
-        data: { fillPrice, quantity: plan.quantity },
+        data: { fillPrice, filledQuantity: filledQty, partial },
       });
 
-      return { success: true, orderId: entryOrder.id, fillPrice, protected: true };
+      return {
+        success: true,
+        orderId: entryOrder.id,
+        fillPrice,
+        filledQuantity: filledQty,
+        protected: true,
+        partial,
+      };
     } catch (err: any) {
       logger.error({ err, symbol: plan.symbol }, "Execution failed");
       return { success: false, error: err.message || "EXECUTION_FAILED" };
