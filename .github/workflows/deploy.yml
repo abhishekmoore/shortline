@@ -24,15 +24,27 @@ jobs:
           ref: ${{ github.event.inputs.commit_sha || github.sha }}
           fetch-depth: 1
 
-      - name: Setup SSH
-        uses: webfactory/ssh-agent@v0.9.0
-        with:
-          ssh-private-key: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
-
-      - name: Add VPS host key
+      - name: Prepare SSH key
+        env:
+          KEY_B64: ${{ secrets.VPS_SSH_PRIVATE_KEY_B64 }}
         run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP"
+          printf '%s' "$KEY_B64" | base64 -d > "$RUNNER_TEMP/shortline_deploy_key"
+          chmod 600 "$RUNNER_TEMP/shortline_deploy_key"
+          # Validate without printing the private key
+          ssh-keygen -y -f "$RUNNER_TEMP/shortline_deploy_key" > /dev/null
+          echo "SSH private key decoded and validated"
+
+      - name: Install known hosts
+        env:
+          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
           mkdir -p ~/.ssh
-          ssh-keyscan -p "${{ secrets.VPS_SSH_PORT }}" -H "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+          echo "Known hosts installed"
 
       - name: Deploy
         env:
@@ -40,13 +52,24 @@ jobs:
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT }}
           DEPLOY_SHA: ${{ github.event.inputs.commit_sha || github.sha }}
+          KEY: ${{ runner.temp }}/shortline_deploy_key
         run: |
           set -euo pipefail
           echo "Deploying commit: $DEPLOY_SHA"
-          scp -P "$VPS_SSH_PORT" -o StrictHostKeyChecking=yes \
+          scp -i "$KEY" -P "$VPS_SSH_PORT" \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
             deploy/deploy.sh deploy/rollback.sh \
             "$VPS_USER@$VPS_HOST:/tmp/"
-          ssh -p "$VPS_SSH_PORT" -o StrictHostKeyChecking=yes \
+          ssh -i "$KEY" -p "$VPS_SSH_PORT" \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
             "$VPS_USER@$VPS_HOST" \
             "chmod +x /tmp/deploy.sh && DEPLOY_SHA='$DEPLOY_SHA' /tmp/deploy.sh"
           echo "Deployment finished for $DEPLOY_SHA"
+
+      - name: Cleanup private key
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/shortline_deploy_key"
+          echo "Temporary private key removed"
