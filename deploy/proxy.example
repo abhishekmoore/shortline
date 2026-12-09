@@ -1,0 +1,19 @@
+# Reverse proxy example (Caddy)
+
+shortline.example.com {
+  reverse_proxy localhost:8080
+}
+
+# Or nginx
+# server {
+#   listen 443 ssl;
+#   server_name shortline.example.com;
+#   location / {
+#     proxy_pass http://127.0.0.1:8080;
+#     proxy_set_header Host $host;
+#     proxy_set_header X-Real-IP $remote_addr;
+#   }
+# }
+
+# Backup
+# sqlite3 /opt/shortline/backend/data/shortline.db ".backup /backups/shortline-$(date +%F).db"
