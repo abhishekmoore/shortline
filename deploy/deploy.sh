@@ -11,6 +11,18 @@ LOCK="/tmp/shortline-deploy.lock"
 STAMP=$(date +%F-%H%M%S)
 STAGING="/opt/shortline-staging-$STAMP"
 PREVIOUS=""
+TMP_ENV=""
+TMP_DATA=""
+
+cleanup() {
+  local rc=$?
+  # Remove only this run's temporary copies and staging. Never touch production paths.
+  [[ -n "$TMP_ENV" && -f "$TMP_ENV" ]] && rm -f "$TMP_ENV" || true
+  [[ -n "$TMP_DATA" && -d "$TMP_DATA" ]] && rm -rf "$TMP_DATA" || true
+  [[ -n "$STAGING" && -d "$STAGING" ]] && rm -rf "$STAGING" || true
+  exit "$rc"
+}
+trap cleanup EXIT
 
 exec 9>"$LOCK"
 if ! flock -n 9; then
@@ -52,10 +64,12 @@ mkdir -p "$BACKUP_ROOT"
 
 # Preserve persistent data (logs live outside APP_DIR and are left untouched)
 TMP_ENV=$(mktemp)
+chmod 600 "$TMP_ENV"
 cp -a "$APP_DIR/backend/.env" "$TMP_ENV"
-TMP_DATA=""
+chmod 600 "$TMP_ENV"
 if [[ -d "$APP_DIR/backend/data" ]]; then
   TMP_DATA=$(mktemp -d)
+  chmod 700 "$TMP_DATA"
   cp -a "$APP_DIR/backend/data" "$TMP_DATA/"
 fi
 
@@ -68,7 +82,6 @@ fi
 echo "Backup created: $BACKUP_ROOT/shortline-new-$STAMP"
 
 # Clone and build in staging on the same filesystem
-rm -rf "$STAGING"
 if ! git clone --depth 1 https://github.com/abhishekmoore/shortline.git "$STAGING"; then
   echo "ERROR: Clone failed"
   exit 1
@@ -89,17 +102,18 @@ npm run build
 cp -a "$TMP_ENV" "$STAGING/backend/.env"
 chmod 600 "$STAGING/backend/.env"
 rm -f "$TMP_ENV"
+TMP_ENV=""
 if [[ -n "$TMP_DATA" ]]; then
   mkdir -p "$STAGING/backend"
   cp -a "$TMP_DATA/data" "$STAGING/backend/"
   rm -rf "$TMP_DATA"
+  TMP_DATA=""
 fi
 
 # Recoverable swap: keep previous release until health check passes
 PREVIOUS="$APP_DIR.previous-$STAMP"
 if ! mv "$APP_DIR" "$PREVIOUS"; then
   echo "ERROR: Could not move current release aside. Aborting."
-  rm -rf "$STAGING"
   exit 1
 fi
 if ! mv "$STAGING" "$APP_DIR"; then
@@ -107,6 +121,8 @@ if ! mv "$STAGING" "$APP_DIR"; then
   mv "$PREVIOUS" "$APP_DIR" || echo "CRITICAL: Failed to restore previous release. Previous is at $PREVIOUS"
   exit 1
 fi
+# Staging path is now the live app; clear the variable so cleanup does not remove it
+STAGING=""
 
 # Restart and verify. Roll back on failure.
 restart_ok=true
@@ -154,9 +170,6 @@ fi
 if [[ -d "$PREVIOUS" ]]; then
   rm -rf "$PREVIOUS"
 fi
-
-# Clean only this run's staging if it somehow remains
-rm -rf "$STAGING"
 
 echo "Deployment complete. SHA=$DEPLOY_SHA"
 echo "Trading is NOT activated. Owner must click START in the dashboard."
