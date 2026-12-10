@@ -170,6 +170,38 @@ export class DeltaClient {
     return this.request("POST", "/v2/orders", order);
   }
 
+  async placeBracketOrder(order: {
+    product_id: number;
+    product_symbol: string;
+    stop_loss_price: string;
+    stop_loss_limit_price: string;
+    take_profit_price: string;
+    take_profit_limit_price: string;
+  }): Promise<any> {
+    const body = {
+      product_id: order.product_id,
+      product_symbol: order.product_symbol,
+      stop_loss_order: {
+        order_type: "limit_order",
+        stop_price: order.stop_loss_price,
+        limit_price: order.stop_loss_limit_price,
+      },
+      take_profit_order: {
+        order_type: "limit_order",
+        stop_price: order.take_profit_price,
+        limit_price: order.take_profit_limit_price,
+      },
+      bracket_stop_trigger_method: "mark_price",
+    };
+    logger.info({
+      productId: order.product_id,
+      symbol: order.product_symbol,
+      stopLoss: order.stop_loss_price,
+      takeProfit: order.take_profit_price,
+    }, "Submitting Delta bracket protection");
+    return this.request("POST", "/v2/orders/bracket", body);
+  }
+
   async cancelOrder(id: number | string): Promise<any> {
     return this.request("DELETE", "/v2/orders", { id });
   }
