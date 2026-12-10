@@ -24,6 +24,13 @@ jobs:
           ref: ${{ github.event.inputs.commit_sha || github.sha }}
           fetch-depth: 1
 
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
       - name: Prepare SSH key
         env:
           KEY_B64: ${{ secrets.VPS_SSH_PRIVATE_KEY_B64 }}
@@ -37,7 +44,7 @@ jobs:
 
       - name: Install known hosts
         env:
-          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          KNOWN_HOSTS: ${{ secrets.TS_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
           mkdir -p ~/.ssh
@@ -47,7 +54,7 @@ jobs:
 
       - name: Deliver scripts and deploy
         env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_HOST: "100.121.76.38"
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT }}
           DEPLOY_SHA: ${{ github.event.inputs.commit_sha || github.sha }}
