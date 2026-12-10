@@ -24,7 +24,7 @@ const positions = new PositionManager(delta, db);
 
 function requireAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
   const sid = req.cookies?.sid;
-  if (!sid || !getSession(sid)) return res.status(401).json({ error: "unauthorized" });
+  if (!sid || !getSession(sid, db)) return res.status(401).json({ error: "unauthorized" });
   next();
 }
 
@@ -38,15 +38,28 @@ app.post("/admin/login", async (req, res) => {
   const hash = await getAdminHash();
   if (!(await verifyPassword(password, hash))) return res.status(401).json({ error: "invalid_credentials" });
 
-  const sid = createSession(username);
+  const sid = createSession(username, db);
   const secureCookie = req.secure || req.headers["x-forwarded-proto"] === "https";
-  res.cookie("sid", sid, { httpOnly: true, secure: secureCookie, sameSite: "strict", maxAge: 86400000 });
+  res.cookie("sid", sid, {
+    httpOnly: true,
+    secure: secureCookie,
+    sameSite: "lax",
+    path: "/",
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  });
   res.json({ ok: true });
 });
 
+app.get("/admin/session", (req, res) => {
+  const sid = req.cookies?.sid;
+  const session = sid ? getSession(sid, db) : null;
+  if (!session) return res.status(401).json({ ok: false });
+  res.json({ ok: true, username: session.username });
+});
+
 app.post("/admin/logout", (req, res) => {
-  if (req.cookies?.sid) destroySession(req.cookies.sid);
-  res.clearCookie("sid");
+  if (req.cookies?.sid) destroySession(req.cookies.sid, db);
+  res.clearCookie("sid", { path: "/" });
   res.json({ ok: true });
 });
 
@@ -128,6 +141,59 @@ app.get("/admin/account", requireAuth, async (_req, res) => {
       source: "missing",
       error: e.message || "Wallet request failed",
     });
+  }
+});
+
+app.get("/admin/position", requireAuth, async (_req, res) => {
+  try {
+    const positions = await delta.getPositions();
+    const open = positions.filter((p: any) => Math.abs(parseFloat(p.size || p.quantity || "0")) > 0);
+    const orders = await delta.getOpenOrders();
+    const syncedAt = new Date().toISOString();
+    if (open.length === 0) {
+      return res.json({ flat: true, syncedAt, position: null, protection: null });
+    }
+    const pos = open[0];
+    const symbol = pos.product_symbol || pos.symbol;
+    const productId = pos.product_id;
+    const size = Math.abs(parseFloat(pos.size || pos.quantity || "0"));
+    const related = orders.filter((o: any) => o.product_id === productId);
+    const sl = related.find((o: any) => o.stop_order_type === "stop_loss_order" && o.reduce_only === "true");
+    const tp = related.find((o: any) => o.stop_order_type === "take_profit_order" && o.reduce_only === "true");
+    const slSize = sl ? Math.abs(parseFloat(sl.size || "0")) : 0;
+    const tpSize = tp ? Math.abs(parseFloat(tp.size || "0")) : 0;
+    let mark: number | null = null;
+    try {
+      const ticker = await delta.getTicker(symbol);
+      mark = parseFloat(ticker?.mark_price || ticker?.close || ticker?.spot_price || "");
+      if (!Number.isFinite(mark)) mark = null;
+    } catch {
+      mark = null;
+    }
+    res.json({
+      flat: false,
+      syncedAt,
+      position: {
+        symbol,
+        side: "SHORT",
+        size,
+        entryPrice: parseFloat(pos.entry_price || "") || null,
+        markPrice: Number.isFinite(parseFloat(pos.mark_price)) ? parseFloat(pos.mark_price) : mark,
+        leverage: pos.leverage ?? null,
+        margin: parseFloat(pos.margin || pos.position_margin || "") || null,
+        unrealizedPnl: parseFloat(pos.unrealized_pnl || pos.unrealized_cashflow || "") || null,
+        realizedPnl: parseFloat(pos.realized_pnl || pos.realized_cashflow || "") || null,
+        liquidationPrice: parseFloat(pos.liquidation_price || "") || null,
+        openedAt: pos.created_at || pos.updated_at || null,
+      },
+      protection: {
+        stopLoss: sl ? { price: parseFloat(sl.stop_price || sl.limit_price || "") || null, status: sl.state || sl.status || "open", size: slSize, covers: slSize >= size } : null,
+        takeProfit: tp ? { price: parseFloat(tp.stop_price || tp.limit_price || "") || null, status: tp.state || tp.status || "open", size: tpSize, covers: tpSize >= size } : null,
+        verified: !!sl && !!tp && slSize >= size && tpSize >= size,
+      },
+    });
+  } catch (e: any) {
+    res.status(502).json({ flat: null, syncedAt: new Date().toISOString(), error: e.message || "position_sync_failed" });
   }
 });
 

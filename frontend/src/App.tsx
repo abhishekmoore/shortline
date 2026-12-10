@@ -1,22 +1,75 @@
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useState } from "react";
 
-function money(value: number | null | undefined) {
-  if (value === null || value === undefined || Number.isNaN(value)) return "unavailable";
-  return value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const NAMES: Record<string, string> = {
+  MarketSentiment: "Market Sentiment Intelligence",
+  CapitalRotation: "Capital Rotation Intelligence",
+  MarketScanner: "Market Scanner",
+  TrapAuditor: "Trap and Market Manipulation Auditor",
+  TechnicalShort: "Technical Short Setup Analyst",
+  PerformanceMemory: "Performance and Memory Intelligence",
+  TradePlanner: "Trade Planning and Position Engine",
+};
+
+function money(v: number | null | undefined) {
+  if (v === null || v === undefined || Number.isNaN(v)) return "unavailable";
+  return v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 export default function App() {
+  const [checking, setChecking] = useState(true);
   const [loggedIn, setLoggedIn] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [status, setStatus] = useState<any>(null);
-  const [statusFresh, setStatusFresh] = useState(false);
-  const [statusAt, setStatusAt] = useState<number>(0);
   const [account, setAccount] = useState<any>(null);
+  const [position, setPosition] = useState<any>(null);
   const [activity, setActivity] = useState<any[]>([]);
-  const [candles, setCandles] = useState<any[]>([]);
   const [message, setMessage] = useState("");
   const [symbol, setSymbol] = useState("SOLUSD");
+
+  async function refreshStatus() {
+    const res = await fetch("/admin/status", { credentials: "include" });
+    if (res.ok) setStatus(await res.json());
+  }
+  async function refreshAccount() {
+    const res = await fetch("/admin/account", { credentials: "include" });
+    if (res.ok) setAccount(await res.json());
+  }
+  async function refreshPosition() {
+    const res = await fetch("/admin/position", { credentials: "include" });
+    if (res.ok) setPosition(await res.json());
+  }
+  async function refreshActivity() {
+    const res = await fetch("/admin/activity?limit=30", { credentials: "include" });
+    if (res.ok) setActivity((await res.json()).events || []);
+  }
+
+  useEffect(() => {
+    fetch("/admin/session", { credentials: "include" })
+      .then((r) => r.ok ? r.json() : null)
+      .then((body) => {
+        if (body?.ok) setLoggedIn(true);
+      })
+      .finally(() => setChecking(false));
+  }, []);
+
+  useEffect(() => {
+    if (!loggedIn) return;
+    refreshStatus();
+    refreshAccount();
+    refreshPosition();
+    refreshActivity();
+    const activityTimer = setInterval(refreshActivity, 10000);
+    const statusTimer = setInterval(() => {
+      refreshStatus();
+      refreshAccount();
+      refreshPosition();
+    }, 60000);
+    return () => {
+      clearInterval(activityTimer);
+      clearInterval(statusTimer);
+    };
+  }, [loggedIn]);
 
   async function login(e: React.FormEvent) {
     e.preventDefault();
@@ -27,51 +80,21 @@ export default function App() {
       body: JSON.stringify({ username, password }),
     });
     setLoggedIn(res.ok);
-    setMessage(res.ok ? "Authenticated" : "Login failed");
+    setMessage(res.ok ? "" : "Login failed");
+  }
+
+  async function logout() {
+    await fetch("/admin/logout", { method: "POST", credentials: "include" });
+    setLoggedIn(false);
+    setStatus(null);
   }
 
   async function control(path: string, confirmText?: string) {
     if (confirmText && !window.confirm(confirmText)) return;
     const res = await fetch(path, { method: "POST", credentials: "include" });
     const body = await res.json().catch(() => ({}));
-    setMessage(body.error || body.state || JSON.stringify(body));
+    setMessage(body.error || body.state || "");
     refreshStatus();
-  }
-
-  async function refreshStatus() {
-    const now = Date.now();
-    if (now - statusAt < 50000 && statusFresh) return;
-    try {
-      const res = await fetch("/admin/status", { credentials: "include" });
-      if (!res.ok) {
-        setStatusFresh(false);
-        return;
-      }
-      setStatus(await res.json());
-      setStatusFresh(true);
-      setStatusAt(Date.now());
-    } catch {
-      setStatusFresh(false);
-    }
-  }
-
-  async function refreshAccount() {
-    const res = await fetch("/admin/account", { credentials: "include" });
-    const body = await res.json().catch(() => null);
-    setAccount(body);
-  }
-
-  async function refreshActivity() {
-    const res = await fetch("/admin/activity?limit=40", { credentials: "include" });
-    if (res.ok) {
-      const body = await res.json();
-      setActivity(body.events || []);
-    }
-  }
-
-  async function loadCandles() {
-    const res = await fetch(`/admin/candles/${symbol}`, { credentials: "include" });
-    if (res.ok) setCandles(await res.json());
   }
 
   async function emergencyClose() {
@@ -85,140 +108,155 @@ export default function App() {
     setMessage(JSON.stringify(await res.json()));
   }
 
-  useEffect(() => {
-    if (!loggedIn) return;
-    refreshStatus();
-    refreshAccount();
-    refreshActivity();
-    const timer = setInterval(() => {
-      refreshActivity();
-    }, 10000);
-    const statusTimer = setInterval(() => {
-      refreshStatus();
-      refreshAccount();
-    }, 60000);
-    return () => {
-      clearInterval(timer);
-      clearInterval(statusTimer);
-    };
-  }, [loggedIn]);
+  if (checking) return <div className="min-h-screen bg-slate-950 text-slate-200 p-10">Checking session…</div>;
 
   if (!loggedIn) {
     return (
-      <div style={{ fontFamily: "system-ui", padding: 40, background: "#0f172a", color: "#e2e8f0", minHeight: "100vh" }}>
-        <h1>SHORTLINE</h1>
-        <form onSubmit={login}>
-          <input placeholder="Username" value={username} onChange={(e) => setUsername(e.target.value)} style={{ display: "block", margin: "8px 0", padding: 8, width: 240 }} />
-          <input type="password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} style={{ display: "block", margin: "8px 0", padding: 8, width: 240 }} />
-          <button type="submit" style={{ padding: "8px 16px" }}>Login</button>
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
+        <form onSubmit={login} className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-xl">
+          <h1 className="text-2xl font-semibold">SHORTLINE</h1>
+          <p className="text-sm text-slate-400 mt-1">Live short futures desk</p>
+          <input className="mt-6 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2" placeholder="Username" value={username} onChange={(e) => setUsername(e.target.value)} />
+          <input className="mt-3 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2" type="password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <button className="mt-4 w-full rounded-lg bg-cyan-600 py-2 font-medium">Login</button>
+          {message && <p className="mt-3 text-sm text-rose-300">{message}</p>}
         </form>
-        {message && <p>{message}</p>}
       </div>
     );
   }
 
-  const state = status?.state;
-  const statusStale = !statusFresh || !statusAt || Date.now() - statusAt > 90000;
-  const controlsDisabled = !status || statusStale || !state;
-  const exposure = (status?.openPositionCount || 0) > 0 || status?.exposureUncertain;
-  const canStart = !controlsDisabled && (state === "STOPPED" || state === "PAUSED");
-  const canPause = !controlsDisabled && state === "RUNNING";
-  const canStop = !controlsDisabled && state !== "STOPPED" && state !== "STOPPING";
-  const lastClose = candles.length ? candles[candles.length - 1]?.close : null;
+  const state = status?.state || "STOPPED";
+  const pos = position?.position;
+  const prot = position?.protection;
 
   return (
-    <div style={{ fontFamily: "system-ui", padding: 24, background: "#0f172a", color: "#e2e8f0", minHeight: "100vh" }}>
-      <h1>SHORTLINE</h1>
-      <p style={{ opacity: 0.7 }}>LIVE-ONLY · SHORT · Isolated · Max 1 · 2% margin · 3x</p>
-      <p>Operating state: <strong>{state || "loading"}</strong>{statusStale ? " (status unavailable)" : ""}{status?.lastError ? ` — ${status.lastError}` : ""}</p>
-      {status?.protection && <p>Protection: {status.protection.verified ? "verified" : "not verified"}{status.protection.error ? ` — ${status.protection.error}` : ""}</p>}
+    <div className="min-h-screen bg-slate-950 text-slate-100">
+      <header className="border-b border-slate-800 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold tracking-wide">SHORTLINE</h1>
+          <p className="text-xs text-slate-400">LIVE · SHORT · Isolated · Max 1 · 2% · 3x</p>
+        </div>
+        <div className="text-sm text-slate-300 flex gap-4 items-center">
+          <span>Exchange: {account?.connected ? "connected" : "unavailable"}</span>
+          <span>State: {state}</span>
+          <button onClick={logout} className="rounded-lg border border-slate-700 px-3 py-1">Logout</button>
+        </div>
+      </header>
 
-      <div style={{ display: "flex", gap: 12, margin: "16px 0", flexWrap: "wrap" }}>
-        <button disabled={!canStart} onClick={() => control("/admin/start")}>START</button>
-        <button disabled={!canPause} onClick={() => control("/admin/pause")}>PAUSE</button>
-        <button disabled={!canStop} onClick={() => control("/admin/stop", exposure ? "Exposure may exist. STOP disables new entries but continues managing the position. Continue?" : undefined)}>STOP</button>
-        <button onClick={refreshAccount}>Wallet</button>
-        <button onClick={emergencyClose} style={{ background: "#7f1d1d" }}>EMERGENCY CLOSE</button>
-      </div>
-      {message && <p style={{ fontSize: 14, opacity: 0.8 }}>{message}</p>}
+      <main className="p-6 space-y-6 max-w-7xl mx-auto">
+        <section className="grid md:grid-cols-4 gap-4">
+          <Card title="Available USD" value={money(account?.availableBalance)} />
+          <Card title="Wallet balance" value={money(account?.balance)} />
+          <Card title="Blocked margin" value={money(account?.blockedMargin)} />
+          <Card title="Entries" value={status?.entriesEnabled ? "ENABLED" : "DISABLED"} />
+        </section>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 24, marginTop: 24 }}>
+        <section className="flex flex-wrap gap-2">
+          <button disabled={state !== "STOPPED" && state !== "PAUSED"} onClick={() => control("/admin/start")} className="rounded-lg bg-slate-800 px-4 py-2 disabled:opacity-40">START</button>
+          <button disabled={state !== "RUNNING"} onClick={() => control("/admin/pause")} className="rounded-lg bg-slate-800 px-4 py-2 disabled:opacity-40">PAUSE</button>
+          <button disabled={state === "STOPPED"} onClick={() => control("/admin/stop", "STOP disables new entries and keeps managing exposure. Continue?")} className="rounded-lg bg-slate-800 px-4 py-2 disabled:opacity-40">STOP</button>
+          <button onClick={emergencyClose} className="rounded-lg bg-rose-800 px-4 py-2">EMERGENCY CLOSE</button>
+          {message && <span className="text-sm text-slate-400 self-center">{message}</span>}
+        </section>
+
+        <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+          <h2 className="text-lg font-medium mb-3">Current position</h2>
+          {position?.error && <p className="text-rose-300">Sync failed: {position.error}</p>}
+          {position?.flat && <p className="text-slate-400">EMPTY POSITION. Latest candidate: {status?.topCandidate?.symbol || "none"}</p>}
+          {pos && (
+            <div className="grid md:grid-cols-2 gap-4 text-sm">
+              <div>
+                <p>{pos.symbol} · SHORT · qty {pos.size}</p>
+                <p>Entry: {money(pos.entryPrice)}</p>
+                <p>Mark: {money(pos.markPrice)}</p>
+                <p>Unrealized P&L: {money(pos.unrealizedPnl)}</p>
+                <p>Leverage: {pos.leverage ?? "unavailable"}</p>
+                <p>Margin: {money(pos.margin)}</p>
+                <p>Liquidation: {money(pos.liquidationPrice)}</p>
+                <p className="text-slate-500">Synced {position.syncedAt}</p>
+              </div>
+              <div>
+                <p>Stop loss: {prot?.stopLoss ? `${money(prot.stopLoss.price)} · ${prot.stopLoss.status} · covers ${prot.stopLoss.covers ? "yes" : "NO"}` : "MISSING"}</p>
+                <p>Take profit: {prot?.takeProfit ? `${money(prot.takeProfit.price)} · ${prot.takeProfit.status} · covers ${prot.takeProfit.covers ? "yes" : "NO"}` : "MISSING"}</p>
+                {!prot?.verified && <p className="text-amber-300 mt-2">Protection not fully verified against position size.</p>}
+                <div className="mt-3 text-xs text-slate-400">ENTRY {money(pos.entryPrice)} → MARK {money(pos.markPrice)} → SL {prot?.stopLoss ? money(prot.stopLoss.price) : "—"} → TP {prot?.takeProfit ? money(prot.takeProfit.price) : "—"}</div>
+              </div>
+            </div>
+          )}
+        </section>
+
         <section>
-          <h2>Account</h2>
-          <div style={{ background: "#1e293b", padding: 12, borderRadius: 8, fontSize: 14 }}>
-            <p>Exchange: {account?.connected ? "connected" : "unavailable"}</p>
-            <p>Available USD: {money(account?.availableBalance)}</p>
-            <p>Balance: {money(account?.balance)}</p>
-            <p>Blocked margin: {money(account?.blockedMargin)}</p>
-            <p>Last refresh: {account?.refreshedAt || "not loaded"}</p>
-            {account?.error && <p style={{ color: "#fca5a5" }}>{account.error}</p>}
+          <h2 className="text-lg font-medium mb-3">Agent command center</h2>
+          <div className="grid md:grid-cols-2 gap-4">
+            {(status?.agents || []).map((a: any) => (
+              <article key={a.name} className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+                <h3 className="font-medium">{NAMES[a.name] || a.name}</h3>
+                <p className="text-xs text-cyan-300 mt-1">{a.status}</p>
+                <p className="text-sm mt-2">{a.activity}</p>
+                {a.symbol && <p className="text-sm text-slate-400">Symbol: {a.symbol}</p>}
+                {a.finding && <p className="text-sm">Finding: {a.finding}</p>}
+                {a.reason && <p className="text-sm text-slate-300">Reason: {a.reason}</p>}
+                {a.lastError && <p className="text-sm text-rose-300">Error: {a.lastError}</p>}
+                <p className="text-xs text-slate-500 mt-2">Last: {a.lastCompletedAt || "—"} · {a.lastDurationMs ?? "—"} ms</p>
+              </article>
+            ))}
+            {(status?.pipeline || []).map((p: any) => (
+              <article key={p.name} className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+                <h3 className="font-medium">{NAMES[p.name] || p.name}</h3>
+                <p className="text-xs text-cyan-300 mt-1">{p.status}</p>
+                <p className="text-sm mt-2">{p.activity}</p>
+                <p className="text-xs text-slate-500">Execution pipeline, not an autonomous scanner.</p>
+              </article>
+            ))}
           </div>
         </section>
-        <section>
-          <h2>Position</h2>
-          <p>{exposure ? "EXPOSURE OR UNCERTAIN" : "NO OPEN POSITION"}</p>
-          <p>Open positions: {status?.openPositionCount ?? "—"}</p>
-          <p>Entries enabled: {status?.entriesEnabled ? "YES" : "NO"}</p>
-          <p>Exposure uncertain: {status?.exposureUncertain ? "YES" : "NO"}</p>
+
+        <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+          <h2 className="text-lg font-medium mb-3">Candidate analysis</h2>
+          {(status?.candidates || []).length === 0 && <p className="text-slate-400">No evaluated pairs yet. Start the desk to scan.</p>}
+          <div className="space-y-3">
+            {(status?.candidates || []).map((c: any) => (
+              <div key={c.symbol} className="border border-slate-800 rounded-xl p-3">
+                <p className="font-medium">{c.symbol} · {c.status} · price {money(c.price)} · score {c.score ?? "—"}</p>
+                <p className="text-xs text-slate-400">RSI {c.rsi14 ?? "—"} · EMA20 {c.ema20 ?? "—"} · EMA50 {c.ema50 ?? "—"}</p>
+                <ul className="mt-2 text-sm text-slate-300">
+                  {(c.steps || []).map((s: any, i: number) => (
+                    <li key={i}>{s.agent}: {s.decision} — {s.reason} ({s.evidence})</li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
         </section>
-      </div>
 
-      <section style={{ marginTop: 24 }}>
-        <h2>Agents</h2>
-        <ul>
-          {(status?.agents || []).map((a: any) => (
-            <li key={a.name}>
-              {a.name}: {a.status} — {a.activity}
-              {a.symbol ? ` (${a.symbol})` : ""}
-              {a.lastError ? ` — error: ${a.lastError}` : ""}
-              {typeof a.evaluations === "number" ? ` — evals ${a.evaluations}` : ""}
-            </li>
-          ))}
-        </ul>
-      </section>
+        <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+          <h2 className="text-lg font-medium mb-3">Activity</h2>
+          <div className="max-h-72 overflow-auto text-sm space-y-2">
+            {activity.map((e) => (
+              <div key={e.id}>
+                <p>{e.ts} · {e.component}{e.symbol ? ` · ${e.symbol}` : ""} · {e.message}</p>
+                {e.details && <pre className="text-xs text-slate-400">{JSON.stringify(e.details)}</pre>}
+              </div>
+            ))}
+          </div>
+        </section>
 
-      <section style={{ marginTop: 24 }}>
-        <h2>Execution pipeline</h2>
-        <ul>
-          {(status?.pipeline || []).map((p: any) => (
-            <li key={p.name}>{p.name}: {p.role} · {p.status} — {p.activity}</li>
-          ))}
-        </ul>
-      </section>
+        <section className="text-sm text-slate-400">
+          Manual candles for {symbol}
+          <div className="mt-2 flex gap-2">
+            <input value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} className="rounded bg-slate-900 border border-slate-700 px-2 py-1" />
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}
 
-      <section style={{ marginTop: 24 }}>
-        <h2>Activity</h2>
-        <div style={{ background: "#1e293b", padding: 12, borderRadius: 8, maxHeight: 280, overflow: "auto", fontSize: 13 }}>
-          {activity.length === 0 && <p>No events yet</p>}
-          {activity.map((e) => (
-            <div key={e.id} style={{ marginBottom: 8 }}>
-              <p>{e.ts} · {e.component}{e.symbol ? ` · ${e.symbol}` : ""} · {e.message}</p>
-              {e.details && <pre style={{ margin: 0, opacity: 0.75 }}>{JSON.stringify(e.details)}</pre>}
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section style={{ marginTop: 24 }}>
-        <h2>Scanner progress</h2>
-        <ul>
-          {(status?.scannerProgress || []).map((p: any) => (
-            <li key={p.symbol}>{p.symbol}: {p.outcome}{p.reason ? ` — ${p.reason}` : ""}</li>
-          ))}
-          {(status?.scannerProgress || []).length === 0 && <li>No scanner progress yet</li>}
-        </ul>
-      </section>
-
-      <section style={{ marginTop: 24 }}>
-        <h2>Chart — {symbol}</h2>
-        <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
-          <input value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} style={{ padding: 6 }} />
-          <button onClick={loadCandles}>Load 15m candles</button>
-        </div>
-        <div style={{ background: "#1e293b", padding: 12, borderRadius: 8, minHeight: 120 }}>
-          {candles.length === 0 ? <p>No data loaded</p> : <p>Last close: {lastClose} · {candles.length} candles</p>}
-        </div>
-      </section>
+function Card({ title, value }: { title: string; value: string }) {
+  return (
+    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+      <p className="text-xs text-slate-400">{title}</p>
+      <p className="text-lg mt-1">{value}</p>
     </div>
   );
 }

@@ -34,6 +34,7 @@ export class Orchestrator {
   private entriesEnabled = false;
   private loopPromise: Promise<void> | null = null;
   private lastCandidates: any[] = [];
+  private lastTrail: any[] = [];
   private availableBalance = 0;
   private openPositionCount = 0;
   private exposureUncertain = false;
@@ -208,6 +209,19 @@ export class Orchestrator {
           ]);
           const scanned = await this.scanner.run().catch(() => []);
           this.lastCandidates = Array.isArray(scanned) ? scanned : [];
+          this.lastTrail = this.lastCandidates.slice(0, 8).map((c) => ({
+            symbol: c.symbol,
+            price: c.lastClose ?? null,
+            score: c.score ?? null,
+            rsi14: c.rsi14 ?? null,
+            ema20: c.ema20 ?? null,
+            ema50: c.ema50 ?? null,
+            atr: c.atr ?? null,
+            status: "ANALYZED",
+            steps: [
+              { agent: "MarketScanner", decision: "SCREENED", evidence: `score ${c.score}`, reason: "Eligible futures contract evaluated", ts: new Date().toISOString() },
+            ],
+          }));
           recordActivity({
             severity: "info",
             component: "MarketScanner",
@@ -220,10 +234,20 @@ export class Orchestrator {
           for (const cand of this.lastCandidates.slice(0, 3)) {
             const tech = await this.technical.run(cand) as any;
             recordActivity({ severity: "info", component: "TechnicalShort", symbol: cand.symbol, message: tech.decision, details: tech });
+            const trail = this.lastTrail.find((t) => t.symbol === cand.symbol);
+            if (trail) {
+              trail.status = tech.decision === "SHORT" ? "TECHNICAL" : "WAITING";
+              trail.steps.push({ agent: "TechnicalShort", decision: tech.decision, evidence: `ema20 ${cand.ema20} ema50 ${cand.ema50} rsi ${cand.rsi14}`, reason: tech.reason, ts: new Date().toISOString() });
+            }
             if (tech.decision !== "SHORT") continue;
             const trapResult = await this.trap.run(cand) as any;
             if (trapResult.veto) {
               recordActivity({ severity: "warn", component: "TrapAuditor", symbol: cand.symbol, message: "VETO", details: trapResult });
+              const trail = this.lastTrail.find((t) => t.symbol === cand.symbol);
+              if (trail) {
+                trail.status = "REJECTED";
+                trail.steps.push({ agent: "TrapAuditor", decision: "VETO", evidence: `rsi ${cand.rsi14} score ${cand.score}`, reason: trapResult.reason, ts: new Date().toISOString() });
+              }
               continue;
             }
             if (this.availableBalance <= 0) continue;
@@ -305,6 +329,7 @@ export class Orchestrator {
       pipeline: [{ name: "TradePlanner", role: "execution-pipeline", ...this.plannerStatus }],
       candidateCount: this.lastCandidates.length,
       topCandidate: this.lastCandidates[0] ?? null,
+      candidates: this.lastTrail,
       scannerProgress: this.scanner.symbolProgress,
       protection: this.protectionStatus,
     };

@@ -73,8 +73,30 @@ export class DatabaseManager {
         holder TEXT,
         acquired_at TEXT
       );
-      INSERT OR IGNORE INTO position_lock (id, locked) VALUES (1, 0);
+      CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL,
+        expires INTEGER NOT NULL
+      );
     `);
+  }
+
+  createSession(id: string, username: string, expires: number): void {
+    this.db.prepare(`INSERT OR REPLACE INTO sessions (id, username, expires) VALUES (?, ?, ?)`).run(id, username, expires);
+  }
+
+  getSession(id: string): { username: string; expires: number } | null {
+    const row = this.db.prepare(`SELECT username, expires FROM sessions WHERE id = ?`).get(id) as { username: string; expires: number } | undefined;
+    if (!row) return null;
+    if (row.expires < Date.now()) {
+      this.destroySession(id);
+      return null;
+    }
+    return row;
+  }
+
+  destroySession(id: string): void {
+    this.db.prepare(`DELETE FROM sessions WHERE id = ?`).run(id);
   }
 
   tryAcquirePositionLock(holder: string): boolean {

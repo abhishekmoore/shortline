@@ -63,6 +63,7 @@ export abstract class BaseAgent {
   }
 
   snapshot() {
+    const result = this.lastResult as any;
     return {
       name: this.name,
       status: this.status,
@@ -71,6 +72,8 @@ export abstract class BaseAgent {
       startedAt: this.startedAt,
       lastCompletedAt: this.lastCompletedAt,
       lastResult: this.lastResult,
+      finding: result?.decision || result?.sentiment || null,
+      reason: result?.reason || null,
       lastError: this.lastError,
       lastDurationMs: this.lastDurationMs,
       evaluations: this.evaluations,
