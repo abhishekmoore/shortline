@@ -7,7 +7,7 @@ import { TechnicalShortAgent } from "./agents/technical.js";
 import { SentimentAgent, CapitalRotationAgent, TrapAuditorAgent, PerformanceAgent } from "./agents/index.js";
 import { TradePlanner } from "./execution/planner.js";
 import { ExecutionEngine } from "./execution/engine.js";
-import { PositionManager } from "./position/manager.js";
+import { PositionManager, validatePositions, positionSize } from "./position/manager.js";
 import { logger } from "./logger.js";
 import { config } from "./config.js";
 import { recordActivity } from "./activity.js";
@@ -56,7 +56,18 @@ export class Orchestrator {
   private plannerStatus = { status: "IDLE", activity: "idle", lastResult: null as unknown };
 
   private transitionLock = false;
+  private executionInProgress = false;
   private protectionStatus: { verified: boolean; error?: string; checkedAt?: string } = { verified: false };
+
+  constructor(deps?: { delta: DeltaClient; db: DatabaseManager }) {
+    if (deps) {
+      this.delta = deps.delta;
+      this.db = deps.db;
+      this.positions = new PositionManager(this.delta, this.db);
+      this.planner = new TradePlanner(this.delta);
+      this.execution = new ExecutionEngine(this.delta, this.positions);
+    }
+  }
 
   async start(): Promise<{ ok: boolean; state: OperatingState; error?: string }> {
     if (this.transitionLock) return { ok: false, state: this.state, error: "transition_in_progress" };
@@ -74,18 +85,33 @@ export class Orchestrator {
       const failed = recon.openPositions < 0 || recon.unresolvedOrders < 0;
       this.exposureUncertain = failed;
       this.openPositionCount = Math.max(0, recon.openPositions);
-      this.entriesEnabled = !failed && recon.flat;
+      this.entriesEnabled = false;
       if (failed) {
         this.lastError = "reconciliation_failed";
         this.state = "STOPPED";
         recordActivity({ severity: "error", component: "orchestrator", message: "START blocked — reconciliation failed", details: { recon } });
         return { ok: false, state: this.state, error: "reconciliation_failed" };
       }
+      const lock = await this.positions.reconcileLock("startup_exchange_flat", this.executionInProgress);
+      const exchangeFlat = recon.flat && recon.openPositions === 0 && recon.unresolvedOrders === 0;
+      if (lock.action === "blocked") {
+        this.entriesEnabled = false;
+        this.exposureUncertain = true;
+        this.lastError = lock.reason;
+      } else if (lock.action === "held") {
+        this.entriesEnabled = false;
+      } else if (exchangeFlat && !this.executionInProgress && lock.reason === "lock_not_held") {
+        this.entriesEnabled = true;
+        this.exposureUncertain = false;
+      } else {
+        this.entriesEnabled = false;
+        this.exposureUncertain = lock.action !== "released";
+      }
       recordActivity({
         severity: "info",
         component: "orchestrator",
         message: this.entriesEnabled ? "reconciliation flat — entries enabled" : "reconciliation found exposure — entries disabled",
-        details: { openPositions: recon.openPositions, unresolvedOrders: recon.unresolvedOrders },
+        details: { openPositions: recon.openPositions, unresolvedOrders: recon.unresolvedOrders, lock },
       });
       this.state = "RUNNING";
       if (!this.loopPromise) this.loopPromise = this.loop();
@@ -103,6 +129,7 @@ export class Orchestrator {
     this.entriesEnabled = false;
     recordActivity({ severity: "info", component: "orchestrator", message: "PAUSE — new entries disabled; protective orders preserved" });
     await this.verifyOpenProtection();
+    await this.resolveLockOnHalt("pause_exchange_flat");
     this.state = "PAUSED";
     this.transitionLock = false;
     return { ok: true, state: this.state };
@@ -110,38 +137,60 @@ export class Orchestrator {
 
   async stop(): Promise<{ ok: boolean; state: OperatingState; error?: string }> {
     if (this.transitionLock) return { ok: false, state: this.state, error: "transition_in_progress" };
-    if (this.state === "STOPPED") return { ok: true, state: this.state };
+    if (this.state === "STOPPED" && !this.db.isPositionLockHeld()) return { ok: true, state: this.state };
     if (this.state === "STOPPING") return { ok: false, state: this.state, error: "already_stopping" };
     this.transitionLock = true;
     this.state = "STOPPING";
     this.entriesEnabled = false;
     recordActivity({ severity: "info", component: "orchestrator", message: "STOP — scanning stopped; protective orders preserved; management continues while exposure exists" });
     await this.verifyOpenProtection();
+    const lock = await this.resolveLockOnHalt("halt_exchange_flat");
     const exposure = await this.hasLiveExposure();
-    if (!exposure && !this.exposureUncertain) {
+    if (!exposure && !this.exposureUncertain && lock !== "held" && lock !== "blocked") {
       this.state = "STOPPED";
       recordActivity({ severity: "info", component: "orchestrator", message: "STOPPED — flat and reconciled" });
+    } else {
+      this.entriesEnabled = false;
     }
     this.transitionLock = false;
     return { ok: true, state: this.state };
   }
 
+  private async resolveLockOnHalt(reason: string): Promise<"released" | "held" | "blocked"> {
+    const result = await this.positions.reconcileLock(reason, this.executionInProgress);
+    if (result.action === "blocked" || result.action === "held") {
+      this.entriesEnabled = false;
+      if (result.action === "blocked") this.exposureUncertain = true;
+    }
+    return result.action;
+  }
+
   private async verifyOpenProtection() {
     try {
       const positions = await this.delta.getPositions();
-      const open = positions.filter((p: any) => Math.abs(parseFloat(p.size || "0")) > 0);
-      if (open.length === 0) {
+      const validated = validatePositions(positions);
+      if (!validated.ok) {
+        this.protectionStatus = { verified: false, error: validated.reason, checkedAt: new Date().toISOString() };
+        recordActivity({ severity: "error", component: "protection", message: "protection check blocked — invalid position data" });
+        return;
+      }
+      if (validated.open === 0) {
         this.protectionStatus = { verified: true, checkedAt: new Date().toISOString() };
         return;
       }
+      const open = (positions as any[]).filter((p) => {
+        const size = positionSize(p);
+        return size !== null && Math.abs(size) > 0;
+      });
       for (const p of open) {
         const productId = p.product_id;
-        if (!productId) {
-          this.protectionStatus = { verified: false, error: "missing_product_id", checkedAt: new Date().toISOString() };
-          recordActivity({ severity: "error", component: "protection", symbol: p.product_symbol || p.symbol, message: "cannot verify protection — missing product id" });
+        const size = positionSize(p);
+        if (!productId || size === null) {
+          this.protectionStatus = { verified: false, error: !productId ? "missing_product_id" : "INVALID_POSITION_SIZE", checkedAt: new Date().toISOString() };
+          recordActivity({ severity: "error", component: "protection", symbol: p.product_symbol || p.symbol, message: "cannot verify protection — invalid position data" });
           continue;
         }
-        const check = await this.positions.verifyProtectiveOrders(productId, Math.abs(parseFloat(p.size || "0")));
+        const check = await this.positions.verifyProtectiveOrders(productId, Math.abs(size));
         this.protectionStatus = { verified: check.verified && check.slPresent && check.tpPresent, error: check.error, checkedAt: new Date().toISOString() };
         if (!check.verified) {
           recordActivity({ severity: "error", component: "protection", symbol: p.product_symbol || p.symbol, message: "protection check failed — not claiming verified", details: { error: check.error } });
@@ -250,6 +299,18 @@ export class Orchestrator {
           });
         }
 
+        if (this.state === "RUNNING" && this.db.isPositionLockHeld()) {
+          const lock = await this.positions.reconcileLock("cycle_exchange_flat", this.executionInProgress);
+          if (lock.action === "blocked" || lock.action === "held") {
+            this.entriesEnabled = false;
+            this.exposureUncertain = lock.action === "blocked";
+          } else if (lock.action === "released" && !this.executionInProgress) {
+            this.entriesEnabled = true;
+            this.exposureUncertain = false;
+            this.openPositionCount = 0;
+          }
+        }
+
         if (this.state === "RUNNING" && this.entriesEnabled && !this.exposureUncertain && this.openPositionCount < config.MAX_OPEN_POSITIONS) {
           for (const cand of this.lastCandidates.slice(0, 3)) {
             const tech = await this.technical.run(cand) as any;
@@ -334,7 +395,9 @@ export class Orchestrator {
                 markPositionLockHeld(trail);
                 continue;
               }
+              const ownedGeneration = this.db.getPositionLock().generation;
               try {
+                this.executionInProgress = true;
                 const result = await this.execution.executeShort(plan);
                 if (result.exposure || result.unresolvedOrders) {
                   this.entriesEnabled = false;
@@ -363,14 +426,7 @@ export class Orchestrator {
                 });
                 break;
               } finally {
-                const exposure = this.positions.hasUnresolvedExposure();
-                const liveCount = await this.positions.getOpenPositionCount();
-                const openOrders = await this.delta.getOpenOrders().catch(() => [{ unresolved: true }]);
-                if (!exposure && liveCount === 0 && openOrders.length === 0) this.db.releasePositionLock();
-                else {
-                  this.entriesEnabled = false;
-                  this.exposureUncertain = true;
-                }
+                await this.finalizeExecution(ownedGeneration);
               }
             }
           }
@@ -384,6 +440,37 @@ export class Orchestrator {
       }
     }
     this.loopPromise = null;
+  }
+
+  async finalizeExecution(ownedGeneration: number): Promise<"released" | "held" | "blocked"> {
+    let outcome: "released" | "held" | "blocked" = "blocked";
+    try {
+      if (this.executionInProgress) this.entriesEnabled = false;
+      const exposure = this.positions.hasUnresolvedExposure();
+      let liveCount = -1;
+      let orderCount = -1;
+      try { liveCount = await this.positions.getOpenPositionCount(); } catch { liveCount = -1; }
+      try { orderCount = await this.positions.getOpenOrderCount(); } catch { orderCount = -1; }
+      if (!exposure && liveCount === 0 && orderCount === 0) {
+        const released = this.db.releaseIfGeneration(ownedGeneration, "execution_confirmed_flat");
+        outcome = released ? "released" : "held";
+        if (!released) {
+          this.entriesEnabled = false;
+          this.exposureUncertain = true;
+        }
+      } else {
+        this.entriesEnabled = false;
+        this.exposureUncertain = true;
+        outcome = "blocked";
+      }
+    } catch {
+      this.entriesEnabled = false;
+      this.exposureUncertain = true;
+      outcome = "blocked";
+    } finally {
+      this.executionInProgress = false;
+    }
+    return outcome;
   }
 
   getStatus() {
@@ -405,6 +492,7 @@ export class Orchestrator {
       candidateCount: this.lastCandidates.length,
       topCandidate: this.lastCandidates[0] ?? null,
       candidates: this.lastTrail,
+      lock: this.db.getPositionLock(),
       scannerProgress: this.scanner.symbolProgress,
       protection: this.protectionStatus,
     };

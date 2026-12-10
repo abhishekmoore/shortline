@@ -37,6 +37,38 @@ export function evaluateProtection(position: any, orders: any[]): { stopLoss: an
   };
 }
 
+export function positionSize(position: any): number | null {
+  return finiteNumber(position?.size ?? position?.quantity);
+}
+
+function finiteNumber(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string" || value.trim() === "") return null;
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(value.trim())) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function validatePositions(positions: unknown): { ok: true; open: number } | { ok: false; reason: string } {
+  if (!Array.isArray(positions)) return { ok: false, reason: "INVALID_POSITIONS_RESPONSE" };
+  let open = 0;
+  for (const p of positions) {
+    if (!p || typeof p !== "object") return { ok: false, reason: "INVALID_POSITION_OBJECT" };
+    const size = finiteNumber((p as any).size ?? (p as any).quantity);
+    if (size === null) return { ok: false, reason: "INVALID_POSITION_SIZE" };
+    if (Math.abs(size) > 0) open += 1;
+  }
+  return { ok: true, open };
+}
+
+export function validateOrders(orders: unknown): { ok: true; count: number } | { ok: false; reason: string } {
+  if (!Array.isArray(orders)) return { ok: false, reason: "INVALID_ORDERS_RESPONSE" };
+  for (const order of orders) {
+    if (!order || typeof order !== "object" || (order as any).id == null) return { ok: false, reason: "INVALID_ORDER_OBJECT" };
+  }
+  return { ok: true, count: orders.length };
+}
+
 export class PositionManager {
   constructor(private delta: DeltaClient, private db: DatabaseManager) {}
 
@@ -49,15 +81,28 @@ export class PositionManager {
 
   async getOpenPositionCount(): Promise<number> {
     const positions = await this.delta.getPositions();
-    return positions.filter((p: any) => Math.abs(parseFloat(p.size || p.quantity || "0")) > 0).length;
+    const validated = validatePositions(positions);
+    if (!validated.ok) throw new Error(validated.reason);
+    return validated.open;
+  }
+
+  async getOpenOrderCount(): Promise<number> {
+    const orders = await this.delta.getOpenOrders();
+    const validated = validateOrders(orders);
+    if (!validated.ok) throw new Error(validated.reason);
+    return validated.count;
   }
 
   async reconcile(): Promise<{ openPositions: number; unresolvedOrders: number; flat: boolean }> {
     const correlationId = crypto.randomUUID();
     try {
       const positions = await this.delta.getPositions();
-      const openPositions = positions.filter((p: any) => Math.abs(parseFloat(p.size || "0")) > 0);
       const orders = await this.delta.getOpenOrders();
+      const pos = validatePositions(positions);
+      const ord = validateOrders(orders);
+      if (!pos.ok || !ord.ok) {
+        return { openPositions: -1, unresolvedOrders: -1, flat: false };
+      }
 
       logEvent({
         eventId: crypto.randomUUID(),
@@ -65,28 +110,39 @@ export class PositionManager {
         component: "position-manager",
         message: "Reconciliation",
         correlationId,
-        data: { openPositions: openPositions.length, openOrders: orders.length },
+        data: { openPositions: pos.open, openOrders: ord.count },
       });
 
-      for (const p of openPositions) {
+      const openRows: { symbol: string; size: number; entry: number | null }[] = [];
+      for (const p of positions as any[]) {
+        const size = finiteNumber(p.size ?? p.quantity);
+        if (size === null) return { openPositions: -1, unresolvedOrders: -1, flat: false };
+        if (Math.abs(size) === 0) continue;
+        const symbol = p.product_symbol || p.symbol;
+        if (!symbol) return { openPositions: -1, unresolvedOrders: -1, flat: false };
+        openRows.push({ symbol, size: Math.abs(size), entry: finiteNumber(p.entry_price) });
+      }
+      for (const row of openRows) {
         this.db.db.prepare(`
           INSERT OR REPLACE INTO positions (symbol, side, quantity, entry_price, status)
           VALUES (?, 'SHORT', ?, ?, 'open')
-        `).run(p.product_symbol || p.symbol, Math.abs(parseFloat(p.size || "0")), parseFloat(p.entry_price || "0"));
+        `).run(row.symbol, row.size, row.entry);
       }
 
-      const openSymbols = new Set(openPositions.map((p: any) => p.product_symbol || p.symbol));
-      const dbOpen = this.db.db.prepare(`SELECT symbol FROM positions WHERE status = 'open'`).all() as { symbol: string }[];
-      for (const row of dbOpen) {
-        if (!openSymbols.has(row.symbol)) {
-          this.db.db.prepare(`UPDATE positions SET status = 'closed', closed_at = CURRENT_TIMESTAMP WHERE symbol = ? AND status = 'open'`).run(row.symbol);
+      const openSymbols = new Set(openRows.map((p) => p.symbol));
+      if (!this.db.isPositionLockHeld()) {
+        const dbOpen = this.db.db.prepare(`SELECT symbol FROM positions WHERE status = 'open'`).all() as { symbol: string }[];
+        for (const row of dbOpen) {
+          if (!openSymbols.has(row.symbol)) {
+            this.db.db.prepare(`UPDATE positions SET status = 'closed', closed_at = CURRENT_TIMESTAMP WHERE symbol = ? AND status = 'open'`).run(row.symbol);
+          }
         }
       }
 
       return {
-        openPositions: openPositions.length,
-        unresolvedOrders: orders.length,
-        flat: openPositions.length === 0 && orders.length === 0,
+        openPositions: pos.open,
+        unresolvedOrders: ord.count,
+        flat: pos.open === 0 && ord.count === 0,
       };
     } catch (err) {
       logger.error(err, "Reconciliation failed");
@@ -161,6 +217,30 @@ export class PositionManager {
     } catch (err: any) {
       logger.error(err, "Emergency close failed");
       return { success: false, remaining: -1, error: err.message || "EMERGENCY_CLOSE_FAILED" };
+    }
+  }
+
+  async reconcileLock(reason: string, executing = false): Promise<{ action: "released" | "held" | "blocked"; reason: string }> {
+    const before = this.db.getPositionLock();
+    if (!before.locked) return { action: "released", reason: "lock_not_held" };
+    if (executing) return { action: "blocked", reason: "EXECUTION_IN_PROGRESS" };
+    try {
+      const positions = await this.delta.getPositions();
+      const orders = await this.delta.getOpenOrders();
+      const pos = validatePositions(positions);
+      if (!pos.ok) return { action: "blocked", reason: pos.reason };
+      const ord = validateOrders(orders);
+      if (!ord.ok) return { action: "blocked", reason: ord.reason };
+      if (pos.open > 0 || ord.count > 0) return { action: "held", reason: pos.open > 0 ? "exchange_position_open" : "exchange_order_open" };
+      const released = this.db.db.transaction(() => {
+        const ok = this.db.releaseIfGeneration(before.generation, reason);
+        if (!ok) return false;
+        this.db.db.prepare(`UPDATE positions SET status = 'closed', closed_at = CURRENT_TIMESTAMP WHERE status = 'open'`).run();
+        return true;
+      })();
+      return released ? { action: "released", reason } : { action: "held", reason: "lock_ownership_changed" };
+    } catch (err: any) {
+      return { action: "blocked", reason: err?.message || "EXCHANGE_UNAVAILABLE" };
     }
   }
 
