@@ -211,7 +211,8 @@ export default function App() {
                 <h3 className="font-medium">{NAMES[p.name] || p.name}</h3>
                 <p className="text-xs text-cyan-300 mt-1">{p.status}</p>
                 <p className="text-sm mt-2">{p.activity}</p>
-                <p className="text-xs text-slate-500">Execution pipeline, not an autonomous scanner.</p>
+                {p.lastResult?.reason && <p className="text-sm text-amber-300">Reason: {p.lastResult.reason}</p>}
+                <p className="text-xs text-slate-500">Execution pipeline, not an autonomous scanner. Entries: {status?.entriesEnabled ? "enabled" : "disabled"}{status?.lock?.locked ? " · lock held" : ""}</p>
               </article>
             ))}
           </div>
