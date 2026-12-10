@@ -91,6 +91,54 @@ describe("lock reconciliation", () => {
     fs.unlinkSync(dbPath);
   });
 
+  it("blocks missing, malformed, and invalid position or order responses", async () => {
+    const dbPath = tempDb();
+    const db = new DatabaseManager(dbPath);
+    db.tryAcquirePositionLock("orchestrator");
+    const cases = [
+      { getPositions: async () => [{ size: null }], getOpenOrders: async () => [] },
+      { getPositions: async () => [{ size: "bad" }], getOpenOrders: async () => [] },
+      { getPositions: async () => null, getOpenOrders: async () => [] },
+      { getPositions: async () => [], getOpenOrders: async () => null },
+    ];
+    for (const client of cases) {
+      const result = await new PositionManager(client as any, db).reconcileLock("invalid");
+      expect(result.action).toBe("blocked");
+      expect(db.isPositionLockHeld()).toBe(true);
+    }
+    db.db.close();
+    fs.unlinkSync(dbPath);
+  });
+
+  it("does not release a newer lock generation", async () => {
+    const dbPath = tempDb();
+    const db = new DatabaseManager(dbPath);
+    db.tryAcquirePositionLock("old");
+    const first = db.getPositionLock().generation;
+    db.releasePositionLock("manual");
+    db.tryAcquirePositionLock("new");
+    const newer = db.getPositionLock().generation;
+    expect(newer).toBeGreaterThan(first);
+    expect(db.releaseIfGeneration(first, "stale_snapshot")).toBe(false);
+    expect(db.isPositionLockHeld()).toBe(true);
+    expect(db.getPositionLock().generation).toBe(newer);
+    db.db.close();
+    fs.unlinkSync(dbPath);
+  });
+
+  it("does not release while execution is in progress", async () => {
+    const dbPath = tempDb();
+    const db = new DatabaseManager(dbPath);
+    db.tryAcquirePositionLock("orchestrator");
+    const pm = new PositionManager({ getPositions: async () => [], getOpenOrders: async () => [] } as any, db);
+    const result = await pm.reconcileLock("cycle", true);
+    expect(result.action).toBe("blocked");
+    expect(result.reason).toBe("EXECUTION_IN_PROGRESS");
+    expect(db.isPositionLockHeld()).toBe(true);
+    db.db.close();
+    fs.unlinkSync(dbPath);
+  });
+
   it("allows only one of two concurrent acquire attempts", () => {
     const dbPath = tempDb();
     const db = new DatabaseManager(dbPath);

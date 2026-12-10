@@ -56,6 +56,7 @@ export class Orchestrator {
   private plannerStatus = { status: "IDLE", activity: "idle", lastResult: null as unknown };
 
   private transitionLock = false;
+  private executionInProgress = false;
   private protectionStatus: { verified: boolean; error?: string; checkedAt?: string } = { verified: false };
 
   async start(): Promise<{ ok: boolean; state: OperatingState; error?: string }> {
@@ -81,13 +82,16 @@ export class Orchestrator {
         recordActivity({ severity: "error", component: "orchestrator", message: "START blocked — reconciliation failed", details: { recon } });
         return { ok: false, state: this.state, error: "reconciliation_failed" };
       }
-      const lock = await this.positions.reconcileLock("startup_exchange_flat");
+      const lock = await this.positions.reconcileLock("startup_exchange_flat", this.executionInProgress);
       if (lock.action === "blocked") {
         this.entriesEnabled = false;
         this.exposureUncertain = true;
         this.lastError = lock.reason;
       } else if (lock.action === "held") {
         this.entriesEnabled = false;
+      } else if (lock.action === "released" && !this.executionInProgress && !failed && recon.flat) {
+        this.entriesEnabled = true;
+        this.exposureUncertain = false;
       }
       recordActivity({
         severity: "info",
@@ -259,10 +263,14 @@ export class Orchestrator {
         }
 
         if (this.state === "RUNNING" && this.db.isPositionLockHeld()) {
-          const lock = await this.positions.reconcileLock("cycle_exchange_flat");
+          const lock = await this.positions.reconcileLock("cycle_exchange_flat", this.executionInProgress);
           if (lock.action === "blocked" || lock.action === "held") {
             this.entriesEnabled = false;
             this.exposureUncertain = lock.action === "blocked";
+          } else if (lock.action === "released" && !this.executionInProgress) {
+            this.entriesEnabled = true;
+            this.exposureUncertain = false;
+            this.openPositionCount = 0;
           }
         }
 
@@ -351,6 +359,7 @@ export class Orchestrator {
                 continue;
               }
               try {
+                this.executionInProgress = true;
                 const result = await this.execution.executeShort(plan);
                 if (result.exposure || result.unresolvedOrders) {
                   this.entriesEnabled = false;
@@ -382,11 +391,12 @@ export class Orchestrator {
                 const exposure = this.positions.hasUnresolvedExposure();
                 const liveCount = await this.positions.getOpenPositionCount();
                 const openOrders = await this.delta.getOpenOrders().catch(() => [{ unresolved: true }]);
-                if (!exposure && liveCount === 0 && openOrders.length === 0) this.db.releasePositionLock();
+                if (!exposure && liveCount === 0 && openOrders.length === 0) this.db.releasePositionLock("execution_confirmed_flat");
                 else {
                   this.entriesEnabled = false;
                   this.exposureUncertain = true;
                 }
+                this.executionInProgress = false;
               }
             }
           }

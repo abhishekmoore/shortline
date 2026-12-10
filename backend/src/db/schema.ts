@@ -80,6 +80,10 @@ export class DatabaseManager {
       );
       INSERT OR IGNORE INTO position_lock (id, locked) VALUES (1, 0);
     `);
+    const cols = this.db.prepare(`PRAGMA table_info(position_lock)`).all() as { name: string }[];
+    if (!cols.some((c) => c.name === "generation")) {
+      this.db.exec(`ALTER TABLE position_lock ADD COLUMN generation INTEGER NOT NULL DEFAULT 0`);
+    }
   }
 
   createSession(id: string, username: string, expires: number): void {
@@ -102,7 +106,7 @@ export class DatabaseManager {
 
   tryAcquirePositionLock(holder: string): boolean {
     const result = this.db.prepare(`
-      UPDATE position_lock SET locked = 1, holder = ?, acquired_at = CURRENT_TIMESTAMP
+      UPDATE position_lock SET locked = 1, holder = ?, acquired_at = CURRENT_TIMESTAMP, generation = generation + 1
       WHERE id = 1 AND locked = 0
     `).run(holder);
     return result.changes === 1;
@@ -113,17 +117,26 @@ export class DatabaseManager {
     return !!row && row.locked === 1;
   }
 
-  getPositionLock(): { locked: boolean; holder: string | null; acquiredAt: string | null } {
-    const row = this.db.prepare(`SELECT locked, holder, acquired_at FROM position_lock WHERE id = 1`).get() as any;
-    return { locked: row?.locked === 1, holder: row?.holder ?? null, acquiredAt: row?.acquired_at ?? null };
+  getPositionLock(): { locked: boolean; holder: string | null; acquiredAt: string | null; generation: number } {
+    const row = this.db.prepare(`SELECT locked, holder, acquired_at, generation FROM position_lock WHERE id = 1`).get() as any;
+    return { locked: row?.locked === 1, holder: row?.holder ?? null, acquiredAt: row?.acquired_at ?? null, generation: Number(row?.generation || 0) };
+  }
+
+  releaseIfGeneration(generation: number, reason = "released"): boolean {
+    const result = this.db.prepare(`UPDATE position_lock SET locked = 0, holder = NULL WHERE id = 1 AND locked = 1 AND generation = ?`).run(generation);
+    if (result.changes === 1) {
+      this.db.prepare(`INSERT INTO audit_log (event_id, component, severity, message, data) VALUES (?, 'position-lock', 'info', ?, ?)`).run(
+        `lock-${Date.now()}`,
+        `lock released: ${reason}`,
+        JSON.stringify({ reason, generation, at: new Date().toISOString() })
+      );
+      return true;
+    }
+    return false;
   }
 
   releasePositionLock(reason = "released"): void {
-    this.db.prepare(`UPDATE position_lock SET locked = 0, holder = NULL WHERE id = 1`).run();
-    this.db.prepare(`INSERT INTO audit_log (event_id, component, severity, message, data) VALUES (?, 'position-lock', 'info', ?, ?)`).run(
-      `lock-${Date.now()}`,
-      `lock released: ${reason}`,
-      JSON.stringify({ reason, at: new Date().toISOString() })
-    );
+    const current = this.getPositionLock();
+    this.releaseIfGeneration(current.generation, reason);
   }
 }
