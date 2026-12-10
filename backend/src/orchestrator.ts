@@ -57,6 +57,7 @@ export class Orchestrator {
 
   private transitionLock = false;
   private executionInProgress = false;
+  private entryBlockReason: string | null = null;
   private protectionStatus: { verified: boolean; error?: string; checkedAt?: string } = { verified: false };
 
   constructor(deps?: { delta: DeltaClient; db: DatabaseManager }) {
@@ -299,15 +300,44 @@ export class Orchestrator {
           });
         }
 
-        if (this.state === "RUNNING" && this.db.isPositionLockHeld()) {
-          const lock = await this.positions.reconcileLock("cycle_exchange_flat", this.executionInProgress);
-          if (lock.action === "blocked" || lock.action === "held") {
+        if (this.state === "RUNNING" && !this.executionInProgress) {
+          try {
+            const recon = await this.positions.reconcile();
+            if (recon.openPositions < 0 || recon.unresolvedOrders < 0) {
+              this.entriesEnabled = false;
+              this.exposureUncertain = true;
+              this.entryBlockReason = "exchange reconciliation failed";
+            } else if (recon.openPositions > 0) {
+              this.entriesEnabled = false;
+              this.exposureUncertain = false;
+              this.openPositionCount = recon.openPositions;
+              this.entryBlockReason = "an exchange position is still open";
+            } else if (recon.unresolvedOrders > 0) {
+              this.entriesEnabled = false;
+              this.exposureUncertain = false;
+              this.entryBlockReason = "unresolved open or pending orders remain";
+            } else if (this.db.isPositionLockHeld()) {
+              const lock = await this.positions.reconcileLock("cycle_exchange_flat", this.executionInProgress);
+              if (lock.action === "blocked" || lock.action === "held") {
+                this.entriesEnabled = false;
+                this.exposureUncertain = lock.action === "blocked";
+                this.entryBlockReason = lock.reason || "position lock is held";
+              } else {
+                this.entriesEnabled = true;
+                this.exposureUncertain = false;
+                this.openPositionCount = 0;
+                this.entryBlockReason = null;
+              }
+            } else {
+              this.entriesEnabled = true;
+              this.exposureUncertain = false;
+              this.openPositionCount = 0;
+              this.entryBlockReason = null;
+            }
+          } catch {
             this.entriesEnabled = false;
-            this.exposureUncertain = lock.action === "blocked";
-          } else if (lock.action === "released" && !this.executionInProgress) {
-            this.entriesEnabled = true;
-            this.exposureUncertain = false;
-            this.openPositionCount = 0;
+            this.exposureUncertain = true;
+            this.entryBlockReason = "exchange reconciliation failed";
           }
         }
 
@@ -457,6 +487,7 @@ export class Orchestrator {
   }
 
   private entryGateReason(): string | null {
+    if (this.entryBlockReason) return this.entryBlockReason;
     if (!this.entriesEnabled) return this.db.isPositionLockHeld() ? "entries disabled because the position lock is held" : "entries are disabled";
     if (this.exposureUncertain) return "exposure is uncertain";
     if (this.openPositionCount >= config.MAX_OPEN_POSITIONS) return "maximum open positions already reached";
