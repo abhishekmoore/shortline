@@ -1,15 +1,23 @@
 #!/usr/bin/env bash
 # Rollback to the most recent verified backup.
 # Preserves current .env and database. Does not activate trading.
-# Never touches /opt/shortline.
+# Never touches /opt/shortline. Never renames a direct child of /opt.
 set -euo pipefail
 
 BACKUP_ROOT="/opt/backups"
 APP_DIR="/opt/shortline-new"
+RELEASES="/opt/shortline-releases"
+CURRENT="$RELEASES/current"
+STAMP=$(date +%F-%H%M%S)
 
 LATEST=$(ls -1dt "$BACKUP_ROOT"/shortline-new-* 2>/dev/null | head -1 || true)
 if [[ -z "$LATEST" || ! -d "$LATEST" ]]; then
   echo "ERROR: No previous release found in $BACKUP_ROOT"
+  exit 1
+fi
+
+if [[ ! -L "$APP_DIR" || ! -w "$RELEASES" ]]; then
+  echo "ERROR: Expected $APP_DIR to be a symlink into $RELEASES. Re-run bootstrap as root."
   exit 1
 fi
 
@@ -19,36 +27,39 @@ TMP_ENV=""
 TMP_DATA=""
 if [[ -f "$APP_DIR/backend/.env" ]]; then
   TMP_ENV=$(mktemp)
+  chmod 600 "$TMP_ENV"
   cp -a "$APP_DIR/backend/.env" "$TMP_ENV"
+  chmod 600 "$TMP_ENV"
 fi
 if [[ -d "$APP_DIR/backend/data" ]]; then
   TMP_DATA=$(mktemp -d)
+  chmod 700 "$TMP_DATA"
   cp -a "$APP_DIR/backend/data" "$TMP_DATA/"
 fi
 
-# Keep current aside until copy succeeds
-CURRENT_ASIDE=""
-if [[ -d "$APP_DIR" ]]; then
-  CURRENT_ASIDE="$APP_DIR.rollback-aside"
-  mv "$APP_DIR" "$CURRENT_ASIDE"
+ASIDE="$RELEASES/rollback-aside-$STAMP"
+if [[ -d "$CURRENT" ]]; then
+  mv "$CURRENT" "$ASIDE"
 fi
 
-if ! cp -a "$LATEST" "$APP_DIR"; then
+if ! cp -a "$LATEST" "$CURRENT"; then
   echo "ERROR: Failed to restore backup"
-  if [[ -n "$CURRENT_ASIDE" && -d "$CURRENT_ASIDE" ]]; then
-    mv "$CURRENT_ASIDE" "$APP_DIR" || echo "CRITICAL: Could not restore current release. It remains at $CURRENT_ASIDE"
+  if [[ -d "$ASIDE" ]]; then
+    mv "$ASIDE" "$CURRENT" || echo "CRITICAL: Could not restore current release. It remains at $ASIDE"
   fi
   exit 1
 fi
-rm -rf "$CURRENT_ASIDE"
+rm -rf "$ASIDE"
 
 if [[ -n "$TMP_ENV" ]]; then
-  cp -a "$TMP_ENV" "$APP_DIR/backend/.env"
-  chmod 600 "$APP_DIR/backend/.env"
+  mkdir -p "$CURRENT/backend"
+  cp -a "$TMP_ENV" "$CURRENT/backend/.env"
+  chmod 600 "$CURRENT/backend/.env"
   rm -f "$TMP_ENV"
 fi
 if [[ -n "$TMP_DATA" ]]; then
-  cp -a "$TMP_DATA/data" "$APP_DIR/backend/"
+  mkdir -p "$CURRENT/backend"
+  cp -a "$TMP_DATA/data" "$CURRENT/backend/"
   rm -rf "$TMP_DATA"
 fi
 

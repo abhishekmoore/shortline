@@ -13,12 +13,35 @@ if ! id deploy &>/dev/null; then
   exit 1
 fi
 
-mkdir -p /opt/shortline-new /opt/backups /opt/shortline-staging /var/log/shortline
-chown -R deploy:deploy /opt/shortline-new /opt/backups /opt/shortline-staging /var/log/shortline
-chmod 755 /opt/shortline-new /opt/backups /opt/shortline-staging /var/log/shortline
+mkdir -p /opt/shortline-releases /opt/backups /opt/shortline-staging /var/log/shortline
+chown deploy:deploy /opt/shortline-releases /opt/backups /opt/shortline-staging /var/log/shortline
+chmod 755 /opt/shortline-releases /opt/backups /opt/shortline-staging /var/log/shortline
+
+# Migrate an existing real directory into the releases layout.
+# /opt/shortline-new becomes a symlink so deploy can swap releases without writing to /opt.
+if [[ -d /opt/shortline-new && ! -L /opt/shortline-new ]]; then
+  mkdir -p /opt/shortline-releases/current
+  shopt -s dotglob nullglob
+  if [[ -n "$(ls -A /opt/shortline-new 2>/dev/null || true)" ]]; then
+    mv /opt/shortline-new/* /opt/shortline-releases/current/
+  fi
+  shopt -u dotglob nullglob
+  rmdir /opt/shortline-new || rm -rf /opt/shortline-new
+fi
+
+if [[ ! -e /opt/shortline-new ]]; then
+  mkdir -p /opt/shortline-releases/current
+  ln -s /opt/shortline-releases/current /opt/shortline-new
+fi
+
+chown -R deploy:deploy /opt/shortline-releases
+# Do not recursively chmod secrets. Keep .env restrictive if present.
+if [[ -f /opt/shortline-new/backend/.env ]]; then
+  chown deploy:deploy /opt/shortline-new/backend/.env
+  chmod 600 /opt/shortline-new/backend/.env
+fi
 
 # Ubuntu 24.04 systemctl path is /usr/bin/systemctl
-# Rules match the exact arguments used by deploy.sh and rollback.sh
 SUDOERS="/etc/sudoers.d/shortline-deploy"
 cat > "$SUDOERS" <<'EOF'
 deploy ALL=(root) NOPASSWD: /usr/bin/systemctl daemon-reload, /usr/bin/systemctl enable shortline-new, /usr/bin/systemctl restart shortline-new, /usr/bin/systemctl is-active --quiet shortline-new, /usr/bin/systemctl status shortline-new
@@ -47,4 +70,5 @@ EOF
 
 systemctl daemon-reload
 echo "Bootstrap complete. Unit installed but not started."
+echo "/opt/shortline-new -> /opt/shortline-releases/current"
 echo "Create /opt/shortline-new/backend/.env privately before first start."
