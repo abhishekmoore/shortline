@@ -220,6 +220,49 @@ export class PositionManager {
     }
   }
 
+  async ensureProtection(position: any): Promise<{ ok: boolean; error?: string; stopLoss?: number; takeProfit?: number }> {
+    const symbol = position.product_symbol || position.symbol;
+    const productId = Number(position.product_id);
+    const size = positionSize(position);
+    const entry = finiteNumber(position.entry_price) ?? finiteNumber(position.mark_price);
+    if (!symbol || !Number.isFinite(productId) || size === null || Math.abs(size) <= 0 || entry === null || entry <= 0) {
+      return { ok: false, error: "invalid position data for protection" };
+    }
+    const existing = await this.verifyProtectiveOrders(productId, Math.abs(size));
+    if (existing.verified && existing.slPresent && existing.tpPresent) return { ok: true };
+
+    const product = await this.delta.getProductBySymbol(symbol);
+    const tick = parseFloat(product?.tick_size || "0.0001");
+    const safeTick = Number.isFinite(tick) && tick > 0 ? tick : 0.0001;
+    const snap = (price: number, direction: "up" | "down") => {
+      const steps = direction === "up" ? Math.ceil(price / safeTick - 1e-12) : Math.floor(price / safeTick + 1e-12);
+      const decimals = Math.min(12, (safeTick.toString().split(".")[1] || "").length);
+      return Number((steps * safeTick).toFixed(decimals));
+    };
+    const mark = finiteNumber(position.mark_price) ?? entry;
+    const distance = Math.max(entry * 0.02, safeTick * 5);
+    let stopLoss = snap(Math.max(entry, mark) + distance, "up");
+    let takeProfit = snap(Math.min(entry, mark) - distance, "down");
+    if (!(stopLoss > mark) || !(takeProfit > 0 && takeProfit < mark)) {
+      return { ok: false, error: "calculated protective prices are invalid" };
+    }
+    const stopLimit = snap(stopLoss + safeTick * 3, "up");
+    const takeLimit = snap(takeProfit + safeTick * 3, "up");
+    try {
+      await this.delta.placeBracketOrder({
+        product_id: productId,
+        product_symbol: symbol,
+        stop_loss_price: String(stopLoss),
+        stop_loss_limit_price: String(stopLimit),
+        take_profit_price: String(takeProfit),
+        take_profit_limit_price: String(takeLimit),
+      });
+      return { ok: true, stopLoss, takeProfit };
+    } catch (err: any) {
+      return { ok: false, error: err?.deltaMessage || err?.message || "bracket protection rejected", stopLoss, takeProfit };
+    }
+  }
+
   async reconcileLock(reason: string, executing = false): Promise<{ action: "released" | "held" | "blocked"; reason: string }> {
     const before = this.db.getPositionLock();
     if (!before.locked) return { action: "released", reason: "lock_not_held" };
