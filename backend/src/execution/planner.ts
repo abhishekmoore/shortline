@@ -21,6 +21,13 @@ export interface TradePlan {
 
 export type PlanResult = { ok: true; plan: TradePlan } | { ok: false; reason: string };
 
+export function snapToTick(price: number, tick: number, direction: "up" | "down"): number {
+  if (!Number.isFinite(price) || !Number.isFinite(tick) || tick <= 0) return price;
+  const steps = direction === "up" ? Math.ceil(price / tick - 1e-12) : Math.floor(price / tick + 1e-12);
+  const decimals = Math.min(12, (tick.toString().split(".")[1] || "").length);
+  return Number((steps * tick).toFixed(decimals));
+}
+
 export class TradePlanner {
   constructor(private client: DeltaClient) {}
 
@@ -58,25 +65,35 @@ export class TradePlanner {
       return { ok: false, reason: sized.reason || "ALLOCATION_REJECTED" };
     }
 
-    const stopLoss = entryPrice + (atr || entryPrice * 0.015) * 1.5;
-    const takeProfit = entryPrice - (atr || entryPrice * 0.015) * 2.5;
+    const tick = parseFloat(product.tick_size || "");
+    const distance = atr > 0 ? atr : entryPrice * 0.015;
+    let stopLoss = entryPrice + distance * 1.5;
+    let takeProfit = entryPrice - distance * 2.5;
+    if (Number.isFinite(tick) && tick > 0) {
+      stopLoss = snapToTick(stopLoss, tick, "up");
+      takeProfit = snapToTick(takeProfit, tick, "down");
+    }
+    if (!(stopLoss > entryPrice) || !(takeProfit > 0 && takeProfit < entryPrice)) {
+      logger.warn({ symbol, entryPrice, stopLoss, takeProfit, atr, tick }, "Plan rejected — invalid protective prices");
+      return { ok: false, reason: "INVALID_PROTECTIVE_PRICES" };
+    }
     const estimatedRisk = Math.abs(stopLoss - entryPrice) * sized.quantity * contractValue;
 
     return {
       ok: true,
       plan: {
-      symbol,
-      productId,
-      side: "SHORT",
-      entryPrice,
-      stopLoss: Number(stopLoss.toFixed(product?.price_precision ?? 4)),
-      takeProfit: Number(takeProfit.toFixed(product?.price_precision ?? 4)),
-      quantity: sized.quantity,
-      leverage: sized.leverage,
-      allocatedMargin: sized.actualMargin,
-      notional: sized.actualNotional,
-      estimatedRisk: Number(estimatedRisk.toFixed(2)),
-      clientOrderId: `sl-${crypto.randomUUID().slice(0, 12)}`,
+        symbol,
+        productId,
+        side: "SHORT",
+        entryPrice,
+        stopLoss,
+        takeProfit,
+        quantity: sized.quantity,
+        leverage: sized.leverage,
+        allocatedMargin: sized.actualMargin,
+        notional: sized.actualNotional,
+        estimatedRisk: Number(estimatedRisk.toFixed(2)),
+        clientOrderId: `sl-${crypto.randomUUID().slice(0, 12)}`,
       },
     };
   }
