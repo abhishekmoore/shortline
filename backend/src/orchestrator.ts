@@ -14,6 +14,19 @@ import { recordActivity } from "./activity.js";
 
 export type OperatingState = "STOPPED" | "STARTING" | "RUNNING" | "PAUSING" | "PAUSED" | "STOPPING";
 
+export function markPositionLockHeld(trail: any) {
+  if (!trail) return trail;
+  trail.status = "WAITING";
+  trail.steps.push({
+    agent: "pipeline",
+    decision: "WAITING",
+    evidence: "position lock held",
+    reason: "Single-position lock is already held",
+    ts: new Date().toISOString(),
+  });
+  return trail;
+}
+
 export class Orchestrator {
   private delta = new DeltaClient();
   private risk = new RiskEngine();
@@ -315,7 +328,7 @@ export class Orchestrator {
             if (decision.approved && this.entriesEnabled && this.state === "RUNNING") {
               if (!this.db.tryAcquirePositionLock("orchestrator")) {
                 const trail = this.lastTrail.find((t) => t.symbol === plan.symbol);
-                if (trail) trail.steps.push({ agent: "pipeline", decision: "WAITING", evidence: "position lock held", reason: "Single-position lock is already held", ts: new Date().toISOString() });
+                markPositionLockHeld(trail);
                 continue;
               }
               try {

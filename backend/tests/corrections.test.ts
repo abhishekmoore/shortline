@@ -5,6 +5,7 @@ import path from "path";
 import { DatabaseManager } from "../src/db/schema.js";
 import { createSession, getSession, destroySession, clearSessionCache } from "../src/auth.js";
 import { evaluateProtection } from "../src/position/manager.js";
+import { markPositionLockHeld } from "../src/orchestrator.js";
 
 function tempDb() {
   return path.join(os.tmpdir(), `shortline-test-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.db`);
@@ -60,6 +61,16 @@ describe("session persistence", () => {
     clearSessionCache();
     expect(getSession(id2, db)).toBeNull();
     db.db.close();
+  });
+});
+
+describe("candidate trail", () => {
+  it("sets overall status to WAITING when the position lock is held, not APPROVED", () => {
+    const trail = { symbol: "SOLUSD", status: "APPROVED", steps: [] as any[] };
+    markPositionLockHeld(trail);
+    expect(trail.status).toBe("WAITING");
+    expect(trail.status).not.toBe("APPROVED");
+    expect(trail.steps.at(-1).reason).toBe("Single-position lock is already held");
   });
 });
 
