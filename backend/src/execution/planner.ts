@@ -1,6 +1,7 @@
 import { DeltaClient, DeltaProduct } from "../delta/client.js";
 import { config } from "../config.js";
 import { logger } from "../logger.js";
+import { sizePosition } from "./sizing.js";
 import crypto from "crypto";
 
 export interface TradePlan {
@@ -27,31 +28,29 @@ export class TradePlanner {
     entryPrice: number,
     atr: number,
     availableBalance: number,
-    product?: DeltaProduct | null
+    product?: DeltaProduct | null,
+    equity?: number
   ): Promise<TradePlan | null> {
-    if (!entryPrice || availableBalance <= 0) return null;
-
-    const allocatedMargin = availableBalance * config.MAX_MARGIN_FRACTION;
-    const leverage = Math.min(config.DEFAULT_LEVERAGE, product?.max_leverage ?? config.MAX_LEVERAGE);
-    const notional = allocatedMargin * leverage;
-
-    let quantity = notional / entryPrice;
-
-    const precision = product?.quantity_precision ?? 0;
-    const minSize = parseFloat(product?.minimum_order_size || "1");
-    const factor = Math.pow(10, precision);
-    quantity = Math.floor(quantity * factor) / factor;
-    if (precision === 0) quantity = Math.floor(quantity);
-
-    if (quantity < minSize) {
-      logger.warn({ symbol, quantity, minSize }, "Calculated quantity below minimum");
+    const walletEquity = equity && equity > 0 ? equity : availableBalance;
+    const contractValue = parseFloat(product?.contract_value || "1") || 1;
+    const sized = sizePosition({
+      equity: walletEquity,
+      available: availableBalance,
+      entryPrice,
+      leverage: Math.min(config.DEFAULT_LEVERAGE, product?.max_leverage ?? config.MAX_LEVERAGE),
+      marginFraction: config.MAX_MARGIN_FRACTION,
+      contractValue,
+      minSize: parseFloat(product?.minimum_order_size || "1"),
+      quantityPrecision: product?.quantity_precision ?? 0,
+    });
+    if (!sized.ok) {
+      logger.warn({ symbol, reason: sized.reason, contractValue }, "Plan rejected by allocation cap");
       return null;
     }
 
     const stopLoss = entryPrice + (atr || entryPrice * 0.015) * 1.5;
     const takeProfit = entryPrice - (atr || entryPrice * 0.015) * 2.5;
-
-    const estimatedRisk = Math.abs(stopLoss - entryPrice) * quantity;
+    const estimatedRisk = Math.abs(stopLoss - entryPrice) * sized.quantity * contractValue;
 
     return {
       symbol,
@@ -60,10 +59,10 @@ export class TradePlanner {
       entryPrice,
       stopLoss: Number(stopLoss.toFixed(product?.price_precision ?? 4)),
       takeProfit: Number(takeProfit.toFixed(product?.price_precision ?? 4)),
-      quantity,
-      leverage,
-      allocatedMargin: Number(allocatedMargin.toFixed(2)),
-      notional: Number(notional.toFixed(2)),
+      quantity: sized.quantity,
+      leverage: sized.leverage,
+      allocatedMargin: sized.actualMargin,
+      notional: sized.actualNotional,
       estimatedRisk: Number(estimatedRisk.toFixed(2)),
       clientOrderId: `sl-${crypto.randomUUID().slice(0, 12)}`,
     };

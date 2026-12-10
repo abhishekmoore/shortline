@@ -49,6 +49,7 @@ export class Orchestrator {
   private lastCandidates: any[] = [];
   private lastTrail: any[] = [];
   private availableBalance = 0;
+  private walletEquity = 0;
   private openPositionCount = 0;
   private exposureUncertain = false;
   private lastError: string | null = null;
@@ -210,6 +211,7 @@ export class Orchestrator {
           const balances = await this.delta.getWalletBalances();
           const wallet = selectFuturesWallet(balances);
           if (wallet.availableBalance !== null) this.availableBalance = wallet.availableBalance;
+          if (wallet.balance !== null) this.walletEquity = wallet.balance;
         } catch {
           recordActivity({ severity: "warn", component: "orchestrator", message: "wallet refresh failed" });
         }
@@ -283,7 +285,7 @@ export class Orchestrator {
 
             this.plannerStatus = { status: "RUNNING", activity: `planning ${cand.symbol}`, lastResult: null };
             const product = await this.delta.getProductBySymbol(cand.symbol).catch(() => null);
-            const plan = await this.planner.plan(cand.symbol, cand.productId, cand.lastClose, cand.atr, this.availableBalance, product);
+            const plan = await this.planner.plan(cand.symbol, cand.productId, cand.lastClose, cand.atr, this.availableBalance, product, this.walletEquity || this.availableBalance);
             if (!plan) {
               this.plannerStatus = { status: "COMPLETED", activity: "no plan", lastResult: null };
               const trail = this.lastTrail.find((t) => t.symbol === cand.symbol);
@@ -293,7 +295,7 @@ export class Orchestrator {
               }
               continue;
             }
-            this.plannerStatus = { status: "COMPLETED", activity: "plan created", lastResult: { symbol: plan.symbol, quantity: plan.quantity, leverage: plan.leverage } };
+            this.plannerStatus = { status: "COMPLETED", activity: "plan created", lastResult: { symbol: plan.symbol, quantity: plan.quantity, leverage: plan.leverage, allocatedMargin: plan.allocatedMargin, notional: plan.notional } };
             recordActivity({ severity: "info", component: "TradePlanner", symbol: plan.symbol, message: "PLAN_CREATED", details: { quantity: plan.quantity, leverage: plan.leverage, stopLoss: plan.stopLoss, takeProfit: plan.takeProfit } });
 
             const decision = this.risk.approve({
@@ -391,6 +393,10 @@ export class Orchestrator {
       entriesEnabled: this.entriesEnabled,
       exposureUncertain: this.exposureUncertain,
       availableBalance: this.availableBalance,
+      walletEquity: this.walletEquity,
+      allocatedMargin: this.plannerStatus.lastResult && typeof this.plannerStatus.lastResult === "object" ? (this.plannerStatus.lastResult as any).allocatedMargin ?? null : null,
+      positionNotional: this.plannerStatus.lastResult && typeof this.plannerStatus.lastResult === "object" ? (this.plannerStatus.lastResult as any).notional ?? null : null,
+      leverage: this.plannerStatus.lastResult && typeof this.plannerStatus.lastResult === "object" ? (this.plannerStatus.lastResult as any).leverage ?? null : null,
       openPositionCount: this.openPositionCount,
       lastError: this.lastError,
       agents: this.agents.map((a) => a.snapshot()),

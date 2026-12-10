@@ -149,9 +149,11 @@ export default function App() {
 
       <main className="p-6 space-y-6 max-w-7xl mx-auto">
         <section className="grid md:grid-cols-4 gap-4">
-          <Card title="Available USD" value={money(account?.availableBalance)} />
-          <Card title="Wallet balance" value={money(account?.balance)} />
-          <Card title="Blocked margin" value={money(account?.blockedMargin)} />
+          <Card title="Wallet equity" value={money(account?.balance)} />
+          <Card title="Available balance" value={money(account?.availableBalance)} />
+          <Card title="Allocated margin" value={money(status?.allocatedMargin)} />
+          <Card title="Position notional" value={money(status?.positionNotional)} />
+          <Card title="Leverage" value={status?.leverage ? `${status.leverage}x` : "—"} />
           <Card title="Entries" value={status?.entriesEnabled ? "ENABLED" : "DISABLED"} />
         </section>
 
