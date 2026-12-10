@@ -341,6 +341,29 @@ export class Orchestrator {
           }
         }
 
+        if (this.state === "RUNNING" && this.openPositionCount > 0 && !this.executionInProgress) {
+          try {
+            const live = await this.delta.getPositions();
+            const open = (Array.isArray(live) ? live : []).filter((pos: any) => {
+              const size = positionSize(pos);
+              return size !== null && Math.abs(size) > 0;
+            });
+            for (const pos of open) {
+              const result = await this.positions.ensureProtection(pos);
+              this.protectionStatus = { verified: result.ok, error: result.error, checkedAt: new Date().toISOString() };
+              recordActivity({
+                severity: result.ok ? "info" : "error",
+                component: "protection",
+                symbol: pos.product_symbol || pos.symbol,
+                message: result.ok ? "bracket protection placed" : "bracket protection failed",
+                details: result,
+              });
+            }
+          } catch (err: any) {
+            this.protectionStatus = { verified: false, error: err?.message || "protection placement failed", checkedAt: new Date().toISOString() };
+          }
+        }
+
         if (this.state === "RUNNING") {
           const gate = this.entryGateReason();
           if (gate) {
