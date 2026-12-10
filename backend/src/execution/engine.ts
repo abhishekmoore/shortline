@@ -120,21 +120,35 @@ export class ExecutionEngine {
       data: { reason, filledQty, fillPrice, cause: cause instanceof Error ? cause.message : cause },
     });
     const close = await this.positions.emergencyClose(plan.symbol);
+    if (!close.success || close.remaining !== 0) {
+      return {
+        success: false,
+        error: reason,
+        fillPrice,
+        filledQuantity: filledQty,
+        partial,
+        exposure: true,
+        unresolvedOrders: false,
+        stage: "PROTECTION_FAILED",
+        message: close.error || "Emergency close did not confirm flat — protective orders preserved",
+      };
+    }
+
     const cleanup = await this.positions.cancelResidualOrders(plan.productId);
     const leftover = cleanup.remaining !== 0 || !!cleanup.error;
-    if (close.success && close.remaining === 0 && !leftover) {
+    if (!leftover) {
       return { success: false, error: reason, fillPrice, filledQuantity: filledQty, partial, exposure: false, unresolvedOrders: false, stage: "PROTECTION_FAILED", message: "Emergency close confirmed flat and residual orders cleared" };
     }
     return {
       success: false,
-      error: leftover ? "UNRESOLVED_ORDERS" : reason,
+      error: "UNRESOLVED_ORDERS",
       fillPrice,
       filledQuantity: filledQty,
       partial,
       exposure: true,
-      unresolvedOrders: leftover,
+      unresolvedOrders: true,
       stage: "PROTECTION_FAILED",
-      message: cleanup.error || close.error || "Emergency close or residual-order cleanup did not confirm flat",
+      message: cleanup.error || "Residual protective orders remain after confirmed flat close",
     };
   }
 }

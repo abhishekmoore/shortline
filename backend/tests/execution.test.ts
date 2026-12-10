@@ -60,8 +60,9 @@ describe("ExecutionEngine partial fills and protection", () => {
     const result = await engine.executeShort(plan);
     expect(result.success).toBe(false);
     expect(result.stage).toBe("PROTECTION_FAILED");
-    expect(result.error).toBe("UNRESOLVED_ORDERS");
+    expect(result.error).toBe("PROTECTION_UNVERIFIED");
     expect(result.exposure).toBe(true);
+    expect(mockPositions.cancelResidualOrders).not.toHaveBeenCalled();
     expect(mockPositions.recordOpenExposure).toHaveBeenCalledWith("SOLUSD", 1, 100);
   });
 });
@@ -86,6 +87,33 @@ describe("protection failure handling", () => {
     expect(result.stage).toBe("ENTRY_REJECTED");
     expect(result.exposure).toBe(false);
     expect(mockPositions.recordOpenExposure).not.toHaveBeenCalled();
+  });
+
+  it("does not cancel protective orders when emergency close is rejected", async () => {
+    const mockClient = {
+      setLeverage: vi.fn().mockResolvedValue({}),
+      placeOrder: vi.fn()
+        .mockResolvedValueOnce({ id: "e", state: "closed", filled_size: "1", average_fill_price: "100" })
+        .mockRejectedValueOnce(new Error("sl failed")),
+    };
+    const mockPositions = positions({ success: false, remaining: 1, error: "EMERGENCY_CLOSE_REJECTED" });
+    const result = await new ExecutionEngine(mockClient as any, mockPositions as any).executeShort(plan);
+    expect(mockPositions.cancelResidualOrders).not.toHaveBeenCalled();
+    expect(result.exposure).toBe(true);
+    expect(result.error).toBe("STOP_LOSS_REJECTED");
+  });
+
+  it("does not cancel protective orders on a partial emergency close", async () => {
+    const mockClient = {
+      setLeverage: vi.fn().mockResolvedValue({}),
+      placeOrder: vi.fn()
+        .mockResolvedValueOnce({ id: "e", state: "closed", filled_size: "1", average_fill_price: "100" })
+        .mockRejectedValueOnce(new Error("sl failed")),
+    };
+    const mockPositions = positions({ success: false, remaining: 0.4, error: "PARTIAL_OR_FAILED_CLOSE" });
+    const result = await new ExecutionEngine(mockClient as any, mockPositions as any).executeShort(plan);
+    expect(mockPositions.cancelResidualOrders).not.toHaveBeenCalled();
+    expect(result.exposure).toBe(true);
   });
 
   it("records exposure and keeps it when stop-loss is rejected and emergency close fails", async () => {
