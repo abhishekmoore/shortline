@@ -69,14 +69,35 @@ export function validateOrders(orders: unknown): { ok: true; count: number } | {
   return { ok: true, count: orders.length };
 }
 
+
+function upsertOpenPosition(db: DatabaseManager["db"], symbol: string, quantity: number, entryPrice: number | null): void {
+  const existing = db.prepare(`SELECT id FROM positions WHERE symbol = ? AND status = 'open'`).get(symbol);
+  if (existing) {
+    db.prepare(`UPDATE positions SET side = 'SHORT', quantity = ?, entry_price = ? WHERE symbol = ? AND status = 'open'`).run(quantity, entryPrice, symbol);
+    return;
+  }
+  db.prepare(`INSERT INTO positions (symbol, side, quantity, entry_price, status) VALUES (?, 'SHORT', ?, ?, 'open')`).run(symbol, quantity, entryPrice);
+}
+
+function closeOpenPositions(db: DatabaseManager["db"], symbol?: string): void {
+  const open = symbol
+    ? db.prepare(`SELECT symbol FROM positions WHERE symbol = ? AND status = 'open'`).all(symbol) as { symbol: string }[]
+    : db.prepare(`SELECT symbol FROM positions WHERE status = 'open'`).all() as { symbol: string }[];
+  for (const row of open) {
+    db.prepare(`DELETE FROM positions WHERE symbol = ? AND status = 'closed'`).run(row.symbol);
+  }
+  if (symbol) {
+    db.prepare(`UPDATE positions SET status = 'closed', closed_at = CURRENT_TIMESTAMP WHERE symbol = ? AND status = 'open'`).run(symbol);
+  } else {
+    db.prepare(`UPDATE positions SET status = 'closed', closed_at = CURRENT_TIMESTAMP WHERE status = 'open'`).run();
+  }
+}
+
 export class PositionManager {
   constructor(private delta: DeltaClient, private db: DatabaseManager) {}
 
   recordOpenExposure(symbol: string, quantity: number, entryPrice: number): void {
-    this.db.db.prepare(`
-      INSERT OR REPLACE INTO positions (symbol, side, quantity, entry_price, status)
-      VALUES (?, 'SHORT', ?, ?, 'open')
-    `).run(symbol, quantity, entryPrice);
+    upsertOpenPosition(this.db.db, symbol, quantity, entryPrice);
   }
 
   async getOpenPositionCount(): Promise<number> {
@@ -122,20 +143,13 @@ export class PositionManager {
         if (!symbol) return { openPositions: -1, unresolvedOrders: -1, flat: false };
         openRows.push({ symbol, size: Math.abs(size), entry: finiteNumber(p.entry_price) });
       }
-      for (const row of openRows) {
-        this.db.db.prepare(`
-          INSERT OR REPLACE INTO positions (symbol, side, quantity, entry_price, status)
-          VALUES (?, 'SHORT', ?, ?, 'open')
-        `).run(row.symbol, row.size, row.entry);
-      }
+      for (const row of openRows) upsertOpenPosition(this.db.db, row.symbol, row.size, row.entry);
 
       const openSymbols = new Set(openRows.map((p) => p.symbol));
       if (!this.db.isPositionLockHeld()) {
         const dbOpen = this.db.db.prepare(`SELECT symbol FROM positions WHERE status = 'open'`).all() as { symbol: string }[];
         for (const row of dbOpen) {
-          if (!openSymbols.has(row.symbol)) {
-            this.db.db.prepare(`UPDATE positions SET status = 'closed', closed_at = CURRENT_TIMESTAMP WHERE symbol = ? AND status = 'open'`).run(row.symbol);
-          }
+          if (!openSymbols.has(row.symbol)) closeOpenPositions(this.db.db, row.symbol);
         }
       }
 
@@ -212,7 +226,7 @@ export class PositionManager {
         return { success: false, remaining, error: "PARTIAL_OR_FAILED_CLOSE" };
       }
 
-      this.db.db.prepare(`UPDATE positions SET status = 'closed', closed_at = CURRENT_TIMESTAMP WHERE symbol = ? AND status = 'open'`).run(symbol);
+      closeOpenPositions(this.db.db, symbol);
       return { success: true, remaining: 0 };
     } catch (err: any) {
       logger.error(err, "Emergency close failed");
@@ -278,7 +292,7 @@ export class PositionManager {
       const released = this.db.db.transaction(() => {
         const ok = this.db.releaseIfGeneration(before.generation, reason);
         if (!ok) return false;
-        this.db.db.prepare(`UPDATE positions SET status = 'closed', closed_at = CURRENT_TIMESTAMP WHERE status = 'open'`).run();
+        closeOpenPositions(this.db.db);
         return true;
       })();
       return released ? { action: "released", reason } : { action: "held", reason: "lock_ownership_changed" };
