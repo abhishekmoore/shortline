@@ -7,7 +7,7 @@ import { TechnicalShortAgent } from "./agents/technical.js";
 import { SentimentAgent, CapitalRotationAgent, TrapAuditorAgent, PerformanceAgent } from "./agents/index.js";
 import { TradePlanner } from "./execution/planner.js";
 import { ExecutionEngine } from "./execution/engine.js";
-import { PositionManager, validatePositions } from "./position/manager.js";
+import { PositionManager, validatePositions, positionSize } from "./position/manager.js";
 import { logger } from "./logger.js";
 import { config } from "./config.js";
 import { recordActivity } from "./activity.js";
@@ -165,15 +165,19 @@ export class Orchestrator {
         this.protectionStatus = { verified: true, checkedAt: new Date().toISOString() };
         return;
       }
-      const open = (positions as any[]).filter((p) => Math.abs(Number(p.size ?? p.quantity)) > 0);
+      const open = (positions as any[]).filter((p) => {
+        const size = positionSize(p);
+        return size !== null && Math.abs(size) > 0;
+      });
       for (const p of open) {
         const productId = p.product_id;
-        if (!productId) {
-          this.protectionStatus = { verified: false, error: "missing_product_id", checkedAt: new Date().toISOString() };
-          recordActivity({ severity: "error", component: "protection", symbol: p.product_symbol || p.symbol, message: "cannot verify protection — missing product id" });
+        const size = positionSize(p);
+        if (!productId || size === null) {
+          this.protectionStatus = { verified: false, error: !productId ? "missing_product_id" : "INVALID_POSITION_SIZE", checkedAt: new Date().toISOString() };
+          recordActivity({ severity: "error", component: "protection", symbol: p.product_symbol || p.symbol, message: "cannot verify protection — invalid position data" });
           continue;
         }
-        const check = await this.positions.verifyProtectiveOrders(productId, Math.abs(parseFloat(p.size || "0")));
+        const check = await this.positions.verifyProtectiveOrders(productId, Math.abs(size));
         this.protectionStatus = { verified: check.verified && check.slPresent && check.tpPresent, error: check.error, checkedAt: new Date().toISOString() };
         if (!check.verified) {
           recordActivity({ severity: "error", component: "protection", symbol: p.product_symbol || p.symbol, message: "protection check failed — not claiming verified", details: { error: check.error } });
@@ -378,6 +382,7 @@ export class Orchestrator {
                 markPositionLockHeld(trail);
                 continue;
               }
+              const ownedGeneration = this.db.getPositionLock().generation;
               try {
                 this.executionInProgress = true;
                 const result = await this.execution.executeShort(plan);
@@ -408,23 +413,7 @@ export class Orchestrator {
                 });
                 break;
               } finally {
-                try {
-                  const exposure = this.positions.hasUnresolvedExposure();
-                  let liveCount = -1;
-                  let orderCount = -1;
-                  try { liveCount = await this.positions.getOpenPositionCount(); } catch { liveCount = -1; }
-                  try { orderCount = await this.positions.getOpenOrderCount(); } catch { orderCount = -1; }
-                  if (!exposure && liveCount === 0 && orderCount === 0) this.db.releasePositionLock("execution_confirmed_flat");
-                  else {
-                    this.entriesEnabled = false;
-                    this.exposureUncertain = true;
-                  }
-                } catch {
-                  this.entriesEnabled = false;
-                  this.exposureUncertain = true;
-                } finally {
-                  this.executionInProgress = false;
-                }
+                await this.finalizeExecution(ownedGeneration);
               }
             }
           }
@@ -438,6 +427,37 @@ export class Orchestrator {
       }
     }
     this.loopPromise = null;
+  }
+
+  async finalizeExecution(ownedGeneration: number): Promise<"released" | "held" | "blocked"> {
+    let outcome: "released" | "held" | "blocked" = "blocked";
+    try {
+      if (this.executionInProgress) this.entriesEnabled = false;
+      const exposure = this.positions.hasUnresolvedExposure();
+      let liveCount = -1;
+      let orderCount = -1;
+      try { liveCount = await this.positions.getOpenPositionCount(); } catch { liveCount = -1; }
+      try { orderCount = await this.positions.getOpenOrderCount(); } catch { orderCount = -1; }
+      if (!exposure && liveCount === 0 && orderCount === 0) {
+        const released = this.db.releaseIfGeneration(ownedGeneration, "execution_confirmed_flat");
+        outcome = released ? "released" : "held";
+        if (!released) {
+          this.entriesEnabled = false;
+          this.exposureUncertain = true;
+        }
+      } else {
+        this.entriesEnabled = false;
+        this.exposureUncertain = true;
+        outcome = "blocked";
+      }
+    } catch {
+      this.entriesEnabled = false;
+      this.exposureUncertain = true;
+      outcome = "blocked";
+    } finally {
+      this.executionInProgress = false;
+    }
+    return outcome;
   }
 
   getStatus() {

@@ -37,6 +37,10 @@ export function evaluateProtection(position: any, orders: any[]): { stopLoss: an
   };
 }
 
+export function positionSize(position: any): number | null {
+  return finiteNumber(position?.size ?? position?.quantity);
+}
+
 function finiteNumber(value: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (typeof value !== "string" || value.trim() === "") return null;
