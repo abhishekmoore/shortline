@@ -285,16 +285,17 @@ export class Orchestrator {
 
             this.plannerStatus = { status: "RUNNING", activity: `planning ${cand.symbol}`, lastResult: null };
             const product = await this.delta.getProductBySymbol(cand.symbol).catch(() => null);
-            const plan = await this.planner.plan(cand.symbol, cand.productId, cand.lastClose, cand.atr, this.availableBalance, product, this.walletEquity || this.availableBalance);
-            if (!plan) {
-              this.plannerStatus = { status: "COMPLETED", activity: "no plan", lastResult: null };
+            const planned = await this.planner.plan(cand.symbol, cand.productId, cand.lastClose, cand.atr, this.availableBalance, product, this.walletEquity || this.availableBalance);
+            if (!planned.ok) {
+              this.plannerStatus = { status: "COMPLETED", activity: planned.reason, lastResult: null };
               const trail = this.lastTrail.find((t) => t.symbol === cand.symbol);
               if (trail) {
                 trail.status = "WAITING";
-                trail.steps.push({ agent: "TradePlanner", decision: "WAITING", evidence: "plan returned null", reason: "Planner could not create a valid size, stop loss or take profit", ts: new Date().toISOString() });
+                trail.steps.push({ agent: "TradePlanner", decision: "WAITING", evidence: planned.reason, reason: `Planner rejected the candidate: ${planned.reason}`, ts: new Date().toISOString() });
               }
               continue;
             }
+            const plan = planned.plan;
             this.plannerStatus = { status: "COMPLETED", activity: "plan created", lastResult: { symbol: plan.symbol, quantity: plan.quantity, leverage: plan.leverage, allocatedMargin: plan.allocatedMargin, notional: plan.notional } };
             recordActivity({ severity: "info", component: "TradePlanner", symbol: plan.symbol, message: "PLAN_CREATED", details: { quantity: plan.quantity, leverage: plan.leverage, stopLoss: plan.stopLoss, takeProfit: plan.takeProfit } });
 

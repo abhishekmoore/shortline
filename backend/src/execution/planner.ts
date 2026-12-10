@@ -19,6 +19,8 @@ export interface TradePlan {
   clientOrderId: string;
 }
 
+export type PlanResult = { ok: true; plan: TradePlan } | { ok: false; reason: string };
+
 export class TradePlanner {
   constructor(private client: DeltaClient) {}
 
@@ -30,26 +32,17 @@ export class TradePlanner {
     availableBalance: number,
     product?: DeltaProduct | null,
     equity?: number
-  ): Promise<TradePlan | null> {
+  ): Promise<PlanResult> {
     const walletEquity = equity && equity > 0 ? equity : availableBalance;
-    if (!product) {
-      logger.warn({ symbol }, "Plan rejected — product lookup failed");
-      return null;
-    }
+    if (!product) return { ok: false, reason: "PRODUCT_LOOKUP_FAILED" };
     const contractValue = parseFloat(product.contract_value || "");
-    if (!Number.isFinite(contractValue) || contractValue <= 0) {
-      logger.warn({ symbol, contractValue: product.contract_value }, "Plan rejected — invalid contract_value");
-      return null;
-    }
-    const minSize = parseFloat(product.minimum_order_size || "");
-    if (!Number.isFinite(minSize) || minSize <= 0) {
-      logger.warn({ symbol, minimum: product.minimum_order_size }, "Plan rejected — invalid minimum order size");
-      return null;
-    }
-    if (product.quantity_precision == null || !Number.isInteger(product.quantity_precision) || product.quantity_precision < 0) {
-      logger.warn({ symbol, precision: product.quantity_precision }, "Plan rejected — invalid quantity precision");
-      return null;
-    }
+    if (!Number.isFinite(contractValue) || contractValue <= 0) return { ok: false, reason: "INVALID_CONTRACT_VALUE" };
+    const minRaw = product.minimum_order_size;
+    const minSize = minRaw == null || minRaw === "" ? 1 : parseFloat(minRaw);
+    if (!Number.isFinite(minSize) || minSize <= 0) return { ok: false, reason: "INVALID_MINIMUM_ORDER_SIZE" };
+    const precisionRaw = product.quantity_precision;
+    const quantityPrecision = precisionRaw == null ? 0 : precisionRaw;
+    if (!Number.isInteger(quantityPrecision) || quantityPrecision < 0) return { ok: false, reason: "INVALID_QUANTITY_PRECISION" };
     const sized = sizePosition({
       equity: walletEquity,
       available: availableBalance,
@@ -58,11 +51,11 @@ export class TradePlanner {
       marginFraction: config.MAX_MARGIN_FRACTION,
       contractValue,
       minSize,
-      quantityPrecision: product.quantity_precision,
+      quantityPrecision,
     });
     if (!sized.ok) {
       logger.warn({ symbol, reason: sized.reason, contractValue }, "Plan rejected by allocation cap");
-      return null;
+      return { ok: false, reason: sized.reason || "ALLOCATION_REJECTED" };
     }
 
     const stopLoss = entryPrice + (atr || entryPrice * 0.015) * 1.5;
@@ -70,6 +63,8 @@ export class TradePlanner {
     const estimatedRisk = Math.abs(stopLoss - entryPrice) * sized.quantity * contractValue;
 
     return {
+      ok: true,
+      plan: {
       symbol,
       productId,
       side: "SHORT",
@@ -82,6 +77,7 @@ export class TradePlanner {
       notional: sized.actualNotional,
       estimatedRisk: Number(estimatedRisk.toFixed(2)),
       clientOrderId: `sl-${crypto.randomUUID().slice(0, 12)}`,
+      },
     };
   }
 }

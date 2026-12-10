@@ -7,24 +7,37 @@ describe("product contract validation", () => {
   const valid = { contract_value: "10", minimum_order_size: "1", quantity_precision: 0, max_leverage: 3, price_precision: 4 };
 
   it("rejects a missing product", async () => {
-    expect(await planner.plan("REDUSD", 1, 0.08, 0.001, 98, null, 98)).toBeNull();
+    const result = await planner.plan("REDUSD", 1, 0.08, 0.001, 98, null, 98);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe("PRODUCT_LOOKUP_FAILED");
   });
 
   it("rejects a missing contract_value", async () => {
-    expect(await planner.plan("REDUSD", 1, 0.08, 0.001, 98, { ...valid, contract_value: undefined } as any, 98)).toBeNull();
+    const result = await planner.plan("REDUSD", 1, 0.08, 0.001, 98, { ...valid, contract_value: undefined } as any, 98);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe("INVALID_CONTRACT_VALUE");
   });
 
   it("rejects an invalid contract_value", async () => {
-    expect(await planner.plan("REDUSD", 1, 0.08, 0.001, 98, { ...valid, contract_value: "0" } as any, 98)).toBeNull();
-    expect(await planner.plan("REDUSD", 1, 0.08, 0.001, 98, { ...valid, contract_value: "-1" } as any, 98)).toBeNull();
-    expect(await planner.plan("REDUSD", 1, 0.08, 0.001, 98, { ...valid, contract_value: "abc" } as any, 98)).toBeNull();
+    for (const contract_value of ["0", "-1", "abc"]) {
+      const result = await planner.plan("REDUSD", 1, 0.08, 0.001, 98, { ...valid, contract_value } as any, 98);
+      expect(result.ok).toBe(false);
+    }
   });
 
   it("accepts a valid contract_value and stays inside the 2% cap", async () => {
-    const plan = await planner.plan("REDUSD", 1, 0.08, 0.001, 98, valid as any, 98);
-    expect(plan).not.toBeNull();
-    expect(plan!.allocatedMargin).toBeLessThanOrEqual(98 * 0.02 + 1e-8);
-    expect(plan!.quantity).toBeGreaterThan(0);
+    const result = await planner.plan("REDUSD", 1, 0.08, 0.001, 98, valid as any, 98);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.plan.allocatedMargin).toBeLessThanOrEqual(98 * 0.02 + 1e-8);
+      expect(result.plan.quantity).toBeGreaterThan(0);
+    }
+  });
+
+  it("accepts a Delta product that has contract_value but no minimum or precision fields", async () => {
+    const result = await planner.plan("REDUSD", 1, 0.08, 0.001, 98, { contract_value: "10" } as any, 98);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.plan.allocatedMargin).toBeLessThanOrEqual(98 * 0.02 + 1e-8);
   });
 });
   it("$100 equity at 3x allocates $2 margin and $6 notional", () => {
