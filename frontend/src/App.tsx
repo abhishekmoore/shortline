@@ -10,6 +10,8 @@ export default function App() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [status, setStatus] = useState<any>(null);
+  const [statusFresh, setStatusFresh] = useState(false);
+  const [statusAt, setStatusAt] = useState<number>(0);
   const [account, setAccount] = useState<any>(null);
   const [activity, setActivity] = useState<any[]>([]);
   const [candles, setCandles] = useState<any[]>([]);
@@ -37,8 +39,18 @@ export default function App() {
   }
 
   async function refreshStatus() {
-    const res = await fetch("/admin/status", { credentials: "include" });
-    if (res.ok) setStatus(await res.json());
+    try {
+      const res = await fetch("/admin/status", { credentials: "include" });
+      if (!res.ok) {
+        setStatusFresh(false);
+        return;
+      }
+      setStatus(await res.json());
+      setStatusFresh(true);
+      setStatusAt(Date.now());
+    } catch {
+      setStatusFresh(false);
+    }
   }
 
   async function refreshAccount() {
@@ -97,18 +109,21 @@ export default function App() {
     );
   }
 
-  const state = status?.state || "STOPPED";
+  const state = status?.state;
+  const statusStale = !statusFresh || !statusAt || Date.now() - statusAt > 6000;
+  const controlsDisabled = !status || statusStale || !state;
   const exposure = (status?.openPositionCount || 0) > 0 || status?.exposureUncertain;
-  const canStart = state === "STOPPED" || state === "PAUSED";
-  const canPause = state === "RUNNING";
-  const canStop = state !== "STOPPED";
+  const canStart = !controlsDisabled && (state === "STOPPED" || state === "PAUSED");
+  const canPause = !controlsDisabled && state === "RUNNING";
+  const canStop = !controlsDisabled && state !== "STOPPED" && state !== "STOPPING";
   const lastClose = candles.length ? candles[candles.length - 1]?.close : null;
 
   return (
     <div style={{ fontFamily: "system-ui", padding: 24, background: "#0f172a", color: "#e2e8f0", minHeight: "100vh" }}>
       <h1>SHORTLINE</h1>
       <p style={{ opacity: 0.7 }}>LIVE-ONLY · SHORT · Isolated · Max 1 · 2% margin · 3x</p>
-      <p>Operating state: <strong>{state}</strong>{status?.lastError ? ` — ${status.lastError}` : ""}</p>
+      <p>Operating state: <strong>{state || "loading"}</strong>{statusStale ? " (status unavailable)" : ""}{status?.lastError ? ` — ${status.lastError}` : ""}</p>
+      {status?.protection && <p>Protection: {status.protection.verified ? "verified" : "not verified"}{status.protection.error ? ` — ${status.protection.error}` : ""}</p>}
 
       <div style={{ display: "flex", gap: 12, margin: "16px 0", flexWrap: "wrap" }}>
         <button disabled={!canStart} onClick={() => control("/admin/start")}>START</button>
@@ -168,9 +183,22 @@ export default function App() {
         <div style={{ background: "#1e293b", padding: 12, borderRadius: 8, maxHeight: 280, overflow: "auto", fontSize: 13 }}>
           {activity.length === 0 && <p>No events yet</p>}
           {activity.map((e) => (
-            <p key={e.id}>{e.ts} · {e.component}{e.symbol ? ` · ${e.symbol}` : ""} · {e.message}</p>
+            <div key={e.id} style={{ marginBottom: 8 }}>
+              <p>{e.ts} · {e.component}{e.symbol ? ` · ${e.symbol}` : ""} · {e.message}</p>
+              {e.details && <pre style={{ margin: 0, opacity: 0.75 }}>{JSON.stringify(e.details)}</pre>}
+            </div>
           ))}
         </div>
+      </section>
+
+      <section style={{ marginTop: 24 }}>
+        <h2>Scanner progress</h2>
+        <ul>
+          {(status?.scannerProgress || []).map((p: any) => (
+            <li key={p.symbol}>{p.symbol}: {p.outcome}{p.reason ? ` — ${p.reason}` : ""}</li>
+          ))}
+          {(status?.scannerProgress || []).length === 0 && <li>No scanner progress yet</li>}
+        </ul>
       </section>
 
       <section style={{ marginTop: 24 }}>

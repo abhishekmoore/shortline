@@ -40,61 +40,106 @@ export class Orchestrator {
   private lastError: string | null = null;
   private plannerStatus = { status: "IDLE", activity: "idle", lastResult: null as unknown };
 
+  private transitionLock = false;
+  private protectionStatus: { verified: boolean; error?: string; checkedAt?: string } = { verified: false };
+
   async start(): Promise<{ ok: boolean; state: OperatingState; error?: string }> {
-    if (this.state === "STARTING" || this.state === "RUNNING") {
-      return { ok: false, state: this.state, error: "already_running" };
+    if (this.transitionLock) return { ok: false, state: this.state, error: "transition_in_progress" };
+    if (this.state === "STARTING" || this.state === "RUNNING" || this.state === "PAUSING" || this.state === "STOPPING") {
+      return { ok: false, state: this.state, error: "invalid_transition" };
     }
+    this.transitionLock = true;
     this.state = "STARTING";
     this.entriesEnabled = false;
     this.lastError = null;
     recordActivity({ severity: "info", component: "orchestrator", message: "START requested — reconciling first" });
 
-    const recon = await this.positions.reconcile();
-    if (recon.openPositions < 0 || !recon.flat && recon.openPositions < 0) {
-      this.exposureUncertain = true;
+    try {
+      const recon = await this.positions.reconcile();
+      const failed = recon.openPositions < 0 || recon.unresolvedOrders < 0;
+      this.exposureUncertain = failed;
+      this.openPositionCount = Math.max(0, recon.openPositions);
+      this.entriesEnabled = !failed && recon.flat;
+      if (failed) {
+        this.lastError = "reconciliation_failed";
+        this.state = "STOPPED";
+        recordActivity({ severity: "error", component: "orchestrator", message: "START blocked — reconciliation failed", details: { recon } });
+        return { ok: false, state: this.state, error: "reconciliation_failed" };
+      }
+      recordActivity({
+        severity: "info",
+        component: "orchestrator",
+        message: this.entriesEnabled ? "reconciliation flat — entries enabled" : "reconciliation found exposure — entries disabled",
+        details: { openPositions: recon.openPositions, unresolvedOrders: recon.unresolvedOrders },
+      });
+      this.state = "RUNNING";
+      if (!this.loopPromise) this.loopPromise = this.loop();
+      return { ok: true, state: this.state };
+    } finally {
+      this.transitionLock = false;
     }
-    const failed = recon.openPositions < 0 || recon.unresolvedOrders < 0;
-    this.exposureUncertain = failed;
-    this.openPositionCount = Math.max(0, recon.openPositions);
-    this.entriesEnabled = !failed && recon.flat;
-    if (failed) {
-      this.lastError = "reconciliation_failed";
-      this.state = "STOPPED";
-      recordActivity({ severity: "error", component: "orchestrator", message: "START blocked — reconciliation failed", details: { recon } });
-      return { ok: false, state: this.state, error: "reconciliation_failed" };
-    }
-    recordActivity({
-      severity: "info",
-      component: "orchestrator",
-      message: this.entriesEnabled ? "reconciliation flat — entries enabled" : "reconciliation found exposure — entries disabled",
-      details: { openPositions: recon.openPositions, unresolvedOrders: recon.unresolvedOrders },
-    });
-
-    this.state = "RUNNING";
-    if (!this.loopPromise) this.loopPromise = this.loop();
-    return { ok: true, state: this.state };
   }
 
-  async pause(): Promise<{ ok: boolean; state: OperatingState }> {
-    if (this.state !== "RUNNING") return { ok: false, state: this.state };
+  async pause(): Promise<{ ok: boolean; state: OperatingState; error?: string }> {
+    if (this.transitionLock) return { ok: false, state: this.state, error: "transition_in_progress" };
+    if (this.state !== "RUNNING") return { ok: false, state: this.state, error: "invalid_transition" };
+    this.transitionLock = true;
     this.state = "PAUSING";
     this.entriesEnabled = false;
-    recordActivity({ severity: "info", component: "orchestrator", message: "PAUSE — new entries disabled; position management continues" });
+    recordActivity({ severity: "info", component: "orchestrator", message: "PAUSE — new entries disabled; protective orders preserved" });
+    await this.verifyOpenProtection();
     this.state = "PAUSED";
+    this.transitionLock = false;
     return { ok: true, state: this.state };
   }
 
-  async stop(): Promise<{ ok: boolean; state: OperatingState }> {
+  async stop(): Promise<{ ok: boolean; state: OperatingState; error?: string }> {
+    if (this.transitionLock) return { ok: false, state: this.state, error: "transition_in_progress" };
     if (this.state === "STOPPED") return { ok: true, state: this.state };
+    if (this.state === "STOPPING") return { ok: false, state: this.state, error: "already_stopping" };
+    this.transitionLock = true;
     this.state = "STOPPING";
     this.entriesEnabled = false;
-    recordActivity({ severity: "info", component: "orchestrator", message: "STOP — scanning stopped; management continues while exposure exists" });
+    recordActivity({ severity: "info", component: "orchestrator", message: "STOP — scanning stopped; protective orders preserved; management continues while exposure exists" });
+    await this.verifyOpenProtection();
     const exposure = await this.hasLiveExposure();
     if (!exposure && !this.exposureUncertain) {
       this.state = "STOPPED";
       recordActivity({ severity: "info", component: "orchestrator", message: "STOPPED — flat and reconciled" });
     }
+    this.transitionLock = false;
     return { ok: true, state: this.state };
+  }
+
+  private async verifyOpenProtection() {
+    try {
+      const positions = await this.delta.getPositions();
+      const open = positions.filter((p: any) => Math.abs(parseFloat(p.size || "0")) > 0);
+      if (open.length === 0) {
+        this.protectionStatus = { verified: true, checkedAt: new Date().toISOString() };
+        return;
+      }
+      for (const p of open) {
+        const productId = p.product_id;
+        if (!productId) {
+          this.protectionStatus = { verified: false, error: "missing_product_id", checkedAt: new Date().toISOString() };
+          recordActivity({ severity: "error", component: "protection", symbol: p.product_symbol || p.symbol, message: "cannot verify protection — missing product id" });
+          continue;
+        }
+        const check = await this.positions.verifyProtectiveOrders(productId, Math.abs(parseFloat(p.size || "0")));
+        this.protectionStatus = { verified: check.verified && check.slPresent && check.tpPresent, error: check.error, checkedAt: new Date().toISOString() };
+        if (!check.verified) {
+          recordActivity({ severity: "error", component: "protection", symbol: p.product_symbol || p.symbol, message: "protection check failed — not claiming verified", details: { error: check.error } });
+        } else if (!check.slPresent || !check.tpPresent) {
+          recordActivity({ severity: "error", component: "protection", symbol: p.product_symbol || p.symbol, message: "protective orders missing", details: { slPresent: check.slPresent, tpPresent: check.tpPresent } });
+        } else {
+          recordActivity({ severity: "info", component: "protection", symbol: p.product_symbol || p.symbol, message: "protective orders present", details: { slPresent: true, tpPresent: true } });
+        }
+      }
+    } catch (err: any) {
+      this.protectionStatus = { verified: false, error: err?.message || "PROTECTION_CHECK_FAILED", checkedAt: new Date().toISOString() };
+      recordActivity({ severity: "error", component: "protection", message: "protection verification failed — not claiming verified", details: { error: this.protectionStatus.error } });
+    }
   }
 
   private async hasLiveExposure(): Promise<boolean> {
@@ -117,6 +162,7 @@ export class Orchestrator {
     while (this.state !== "STOPPED") {
       try {
         if (this.state === "STOPPING") {
+          await this.verifyOpenProtection();
           const exposure = await this.hasLiveExposure();
           if (!exposure && !this.exposureUncertain) {
             this.state = "STOPPED";
@@ -130,6 +176,10 @@ export class Orchestrator {
         if (this.state !== "RUNNING" && this.state !== "PAUSED") {
           await new Promise((r) => setTimeout(r, 1000));
           continue;
+        }
+
+        if (this.state === "PAUSED") {
+          await this.verifyOpenProtection();
         }
 
         try {
@@ -256,6 +306,7 @@ export class Orchestrator {
       candidateCount: this.lastCandidates.length,
       topCandidate: this.lastCandidates[0] ?? null,
       scannerProgress: this.scanner.symbolProgress,
+      protection: this.protectionStatus,
     };
   }
 }

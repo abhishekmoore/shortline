@@ -53,19 +53,20 @@ export class PositionManager {
     }
   }
 
-  async verifyProtectiveOrders(productId: number, expectedSize: number): Promise<{ slPresent: boolean; tpPresent: boolean; slSize?: number; tpSize?: number }> {
+  async verifyProtectiveOrders(productId: number, expectedSize: number): Promise<{ slPresent: boolean; tpPresent: boolean; verified: boolean; slSize?: number; tpSize?: number; error?: string }> {
     try {
       const orders = await this.delta.getOpenOrders(productId);
       const sl = orders.find((o: any) => o.stop_order_type === "stop_loss_order" && o.reduce_only === "true");
       const tp = orders.find((o: any) => o.stop_order_type === "take_profit_order" && o.reduce_only === "true");
       return {
+        verified: true,
         slPresent: !!sl,
         tpPresent: !!tp,
         slSize: sl ? parseFloat(sl.size || "0") : undefined,
         tpSize: tp ? parseFloat(tp.size || "0") : undefined,
       };
-    } catch {
-      return { slPresent: false, tpPresent: false };
+    } catch (err: any) {
+      return { verified: false, slPresent: false, tpPresent: false, error: err?.message || "PROTECTION_CHECK_FAILED" };
     }
   }
 
