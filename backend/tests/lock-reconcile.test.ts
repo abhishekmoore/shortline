@@ -139,6 +139,63 @@ describe("lock reconciliation", () => {
     fs.unlinkSync(dbPath);
   });
 
+  it("rejects malformed numeric strings and invalid shapes", async () => {
+    const dbPath = tempDb();
+    const db = new DatabaseManager(dbPath);
+    db.tryAcquirePositionLock("orchestrator");
+    const cases = ["2abc", "NaN", "", "  ", "1e2", "Infinity"];
+    for (const size of cases) {
+      const result = await new PositionManager({ getPositions: async () => [{ size }], getOpenOrders: async () => [] } as any, db).reconcileLock("bad");
+      expect(result.action).toBe("blocked");
+    }
+    const missing = await new PositionManager({ getPositions: async () => [{}], getOpenOrders: async () => [] } as any, db).reconcileLock("missing");
+    expect(missing.action).toBe("blocked");
+    const shape = await new PositionManager({ getPositions: async () => "nope", getOpenOrders: async () => [] } as any, db).reconcileLock("shape");
+    expect(shape.action).toBe("blocked");
+    expect(db.isPositionLockHeld()).toBe(true);
+    db.db.close();
+    fs.unlinkSync(dbPath);
+  });
+
+  it("fails closed on invalid data even when no lock exists", async () => {
+    const dbPath = tempDb();
+    const db = new DatabaseManager(dbPath);
+    const pm = new PositionManager({ getPositions: async () => [{ size: "2abc" }], getOpenOrders: async () => [] } as any, db);
+    const recon = await pm.reconcile();
+    expect(recon.flat).toBe(false);
+    expect(recon.openPositions).toBe(-1);
+    db.db.close();
+    fs.unlinkSync(dbPath);
+  });
+
+  it("does not close local positions or release a newer lock generation", async () => {
+    const dbPath = tempDb();
+    const db = new DatabaseManager(dbPath);
+    db.tryAcquirePositionLock("old");
+    db.db.prepare(`INSERT INTO positions (symbol, side, quantity, entry_price, status) VALUES ('REDUSD', 'SHORT', 1, 1, 'open')`).run();
+    const first = db.getPositionLock().generation;
+    let started = false;
+    const pm = new PositionManager({
+      getPositions: async () => {
+        started = true;
+        db.releasePositionLock("swap");
+        db.tryAcquirePositionLock("new");
+        return [];
+      },
+      getOpenOrders: async () => [],
+    } as any, db);
+    const result = await pm.reconcileLock("stale_snapshot");
+    expect(started).toBe(true);
+    expect(result.action).toBe("held");
+    expect(result.reason).toBe("lock_ownership_changed");
+    expect(db.isPositionLockHeld()).toBe(true);
+    expect(db.getPositionLock().generation).toBeGreaterThan(first);
+    const open = db.db.prepare(`SELECT COUNT(*) as c FROM positions WHERE status = 'open'`).get() as { c: number };
+    expect(open.c).toBe(1);
+    db.db.close();
+    fs.unlinkSync(dbPath);
+  });
+
   it("allows only one of two concurrent acquire attempts", () => {
     const dbPath = tempDb();
     const db = new DatabaseManager(dbPath);

@@ -75,7 +75,7 @@ export class Orchestrator {
       const failed = recon.openPositions < 0 || recon.unresolvedOrders < 0;
       this.exposureUncertain = failed;
       this.openPositionCount = Math.max(0, recon.openPositions);
-      this.entriesEnabled = !failed && recon.flat;
+      this.entriesEnabled = false;
       if (failed) {
         this.lastError = "reconciliation_failed";
         this.state = "STOPPED";
@@ -83,15 +83,19 @@ export class Orchestrator {
         return { ok: false, state: this.state, error: "reconciliation_failed" };
       }
       const lock = await this.positions.reconcileLock("startup_exchange_flat", this.executionInProgress);
+      const exchangeFlat = recon.flat && recon.openPositions === 0 && recon.unresolvedOrders === 0;
       if (lock.action === "blocked") {
         this.entriesEnabled = false;
         this.exposureUncertain = true;
         this.lastError = lock.reason;
       } else if (lock.action === "held") {
         this.entriesEnabled = false;
-      } else if (lock.action === "released" && !this.executionInProgress && !failed && recon.flat) {
+      } else if (exchangeFlat && !this.executionInProgress && (lock.reason === "lock_not_held" || lock.action === "released")) {
         this.entriesEnabled = true;
         this.exposureUncertain = false;
+      } else {
+        this.entriesEnabled = false;
+        this.exposureUncertain = true;
       }
       recordActivity({
         severity: "info",
@@ -389,7 +393,8 @@ export class Orchestrator {
                 break;
               } finally {
                 const exposure = this.positions.hasUnresolvedExposure();
-                const liveCount = await this.positions.getOpenPositionCount();
+                let liveCount = -1;
+                try { liveCount = await this.positions.getOpenPositionCount(); } catch { liveCount = -1; }
                 const openOrders = await this.delta.getOpenOrders().catch(() => [{ unresolved: true }]);
                 if (!exposure && liveCount === 0 && openOrders.length === 0) this.db.releasePositionLock("execution_confirmed_flat");
                 else {

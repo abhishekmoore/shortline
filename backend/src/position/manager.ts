@@ -38,8 +38,10 @@ export function evaluateProtection(position: any, orders: any[]): { stopLoss: an
 }
 
 function finiteNumber(value: unknown): number | null {
-  if (value === undefined || value === null || value === "") return null;
-  const n = typeof value === "number" ? value : parseFloat(String(value));
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string" || value.trim() === "") return null;
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(value.trim())) return null;
+  const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }
 
@@ -75,15 +77,21 @@ export class PositionManager {
 
   async getOpenPositionCount(): Promise<number> {
     const positions = await this.delta.getPositions();
-    return positions.filter((p: any) => Math.abs(parseFloat(p.size || p.quantity || "0")) > 0).length;
+    const validated = validatePositions(positions);
+    if (!validated.ok) throw new Error(validated.reason);
+    return validated.open;
   }
 
   async reconcile(): Promise<{ openPositions: number; unresolvedOrders: number; flat: boolean }> {
     const correlationId = crypto.randomUUID();
     try {
       const positions = await this.delta.getPositions();
-      const openPositions = positions.filter((p: any) => Math.abs(parseFloat(p.size || "0")) > 0);
       const orders = await this.delta.getOpenOrders();
+      const pos = validatePositions(positions);
+      const ord = validateOrders(orders);
+      if (!pos.ok || !ord.ok) {
+        return { openPositions: -1, unresolvedOrders: -1, flat: false };
+      }
 
       logEvent({
         eventId: crypto.randomUUID(),
@@ -91,14 +99,15 @@ export class PositionManager {
         component: "position-manager",
         message: "Reconciliation",
         correlationId,
-        data: { openPositions: openPositions.length, openOrders: orders.length },
+        data: { openPositions: pos.open, openOrders: ord.count },
       });
 
+      const openPositions = (positions as any[]).filter((p) => Math.abs(finiteNumber(p.size ?? p.quantity) || 0) > 0);
       for (const p of openPositions) {
         this.db.db.prepare(`
           INSERT OR REPLACE INTO positions (symbol, side, quantity, entry_price, status)
           VALUES (?, 'SHORT', ?, ?, 'open')
-        `).run(p.product_symbol || p.symbol, Math.abs(parseFloat(p.size || "0")), parseFloat(p.entry_price || "0"));
+        `).run(p.product_symbol || p.symbol, Math.abs(finiteNumber(p.size ?? p.quantity) || 0), finiteNumber(p.entry_price) || 0);
       }
 
       const openSymbols = new Set(openPositions.map((p: any) => p.product_symbol || p.symbol));
@@ -110,9 +119,9 @@ export class PositionManager {
       }
 
       return {
-        openPositions: openPositions.length,
-        unresolvedOrders: orders.length,
-        flat: openPositions.length === 0 && orders.length === 0,
+        openPositions: pos.open,
+        unresolvedOrders: ord.count,
+        flat: pos.open === 0 && ord.count === 0,
       };
     } catch (err) {
       logger.error(err, "Reconciliation failed");
@@ -202,8 +211,12 @@ export class PositionManager {
       const ord = validateOrders(orders);
       if (!ord.ok) return { action: "blocked", reason: ord.reason };
       if (pos.open > 0 || ord.count > 0) return { action: "held", reason: pos.open > 0 ? "exchange_position_open" : "exchange_order_open" };
-      this.db.db.prepare(`UPDATE positions SET status = 'closed', closed_at = CURRENT_TIMESTAMP WHERE status = 'open'`).run();
-      const released = this.db.releaseIfGeneration(before.generation, reason);
+      const released = this.db.db.transaction(() => {
+        const ok = this.db.releaseIfGeneration(before.generation, reason);
+        if (!ok) return false;
+        this.db.db.prepare(`UPDATE positions SET status = 'closed', closed_at = CURRENT_TIMESTAMP WHERE status = 'open'`).run();
+        return true;
+      })();
       return released ? { action: "released", reason } : { action: "held", reason: "lock_ownership_changed" };
     } catch (err: any) {
       return { action: "blocked", reason: err?.message || "EXCHANGE_UNAVAILABLE" };
