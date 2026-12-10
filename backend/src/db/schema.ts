@@ -7,10 +7,10 @@ import path from "path";
 export class DatabaseManager {
   db: Database.Database;
 
-  constructor() {
-    const dir = path.dirname(config.DATABASE_PATH);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    this.db = new Database(config.DATABASE_PATH);
+  constructor(dbPath = config.DATABASE_PATH) {
+    const dir = path.dirname(dbPath);
+    if (dbPath !== ":memory:" && !fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    this.db = new Database(dbPath);
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("foreign_keys = ON");
     this.initSchema();

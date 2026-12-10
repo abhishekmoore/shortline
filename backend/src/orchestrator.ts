@@ -259,13 +259,25 @@ export class Orchestrator {
               }
               continue;
             }
-            if (this.availableBalance <= 0) continue;
+            if (this.availableBalance <= 0) {
+              const trail = this.lastTrail.find((t) => t.symbol === cand.symbol);
+              if (trail) {
+                trail.status = "WAITING";
+                trail.steps.push({ agent: "pipeline", decision: "WAITING", evidence: `availableBalance ${this.availableBalance}`, reason: "USD futures available balance is unavailable or zero", ts: new Date().toISOString() });
+              }
+              continue;
+            }
 
             this.plannerStatus = { status: "RUNNING", activity: `planning ${cand.symbol}`, lastResult: null };
             const product = await this.delta.getProductBySymbol(cand.symbol).catch(() => null);
             const plan = await this.planner.plan(cand.symbol, cand.productId, cand.lastClose, cand.atr, this.availableBalance, product);
             if (!plan) {
               this.plannerStatus = { status: "COMPLETED", activity: "no plan", lastResult: null };
+              const trail = this.lastTrail.find((t) => t.symbol === cand.symbol);
+              if (trail) {
+                trail.status = "WAITING";
+                trail.steps.push({ agent: "TradePlanner", decision: "WAITING", evidence: "plan returned null", reason: "Planner could not create a valid size, stop loss or take profit", ts: new Date().toISOString() });
+              }
               continue;
             }
             this.plannerStatus = { status: "COMPLETED", activity: "plan created", lastResult: { symbol: plan.symbol, quantity: plan.quantity, leverage: plan.leverage } };
@@ -301,7 +313,11 @@ export class Orchestrator {
             }
 
             if (decision.approved && this.entriesEnabled && this.state === "RUNNING") {
-              if (!this.db.tryAcquirePositionLock("orchestrator")) continue;
+              if (!this.db.tryAcquirePositionLock("orchestrator")) {
+                const trail = this.lastTrail.find((t) => t.symbol === plan.symbol);
+                if (trail) trail.steps.push({ agent: "pipeline", decision: "WAITING", evidence: "position lock held", reason: "Single-position lock is already held", ts: new Date().toISOString() });
+                continue;
+              }
               try {
                 const result = await this.execution.executeShort(plan);
                 recordActivity({

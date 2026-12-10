@@ -9,7 +9,11 @@ function isReduceOnly(value: unknown): boolean {
 
 function isActive(order: any): boolean {
   const state = String(order?.state || order?.status || "").toLowerCase();
-  return state === "" || state === "open" || state === "pending" || state === "untriggered";
+  return state === "open" || state === "pending" || state === "untriggered";
+}
+
+function closesShort(order: any): boolean {
+  return String(order?.side || "").toLowerCase() === "buy";
 }
 
 export function evaluateProtection(position: any, orders: any[]): { stopLoss: any; takeProfit: any; verified: boolean; status: string } {
@@ -19,8 +23,8 @@ export function evaluateProtection(position: any, orders: any[]): { stopLoss: an
     return { stopLoss: null, takeProfit: null, verified: false, status: "UNVERIFIED" };
   }
   const related = orders.filter((o) => Number(o.product_id) === productId);
-  const sl = related.find((o) => o.stop_order_type === "stop_loss_order" && isReduceOnly(o.reduce_only) && isActive(o));
-  const tp = related.find((o) => o.stop_order_type === "take_profit_order" && isReduceOnly(o.reduce_only) && isActive(o));
+  const sl = related.find((o) => o.stop_order_type === "stop_loss_order" && isReduceOnly(o.reduce_only) && isActive(o) && closesShort(o));
+  const tp = related.find((o) => o.stop_order_type === "take_profit_order" && isReduceOnly(o.reduce_only) && isActive(o) && closesShort(o));
   const slSize = sl ? Math.abs(parseFloat(sl.size || "0")) : 0;
   const tpSize = tp ? Math.abs(parseFloat(tp.size || "0")) : 0;
   const slCovers = !!sl && slSize >= size;

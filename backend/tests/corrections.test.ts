@@ -1,42 +1,56 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import fs from "fs";
+import os from "os";
+import path from "path";
 import { DatabaseManager } from "../src/db/schema.js";
 import { createSession, getSession, destroySession, clearSessionCache } from "../src/auth.js";
 import { evaluateProtection } from "../src/position/manager.js";
 
+function tempDb() {
+  return path.join(os.tmpdir(), `shortline-test-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.db`);
+}
+
+function cleanup(dbPath: string) {
+  for (const f of [dbPath, dbPath + "-wal", dbPath + "-shm"]) {
+    if (fs.existsSync(f)) fs.unlinkSync(f);
+  }
+}
+
 describe("position lock", () => {
   it("acquires, blocks a second holder, then allows reacquire after release", () => {
-    const db = new DatabaseManager();
+    const dbPath = tempDb();
+    const db = new DatabaseManager(dbPath);
     expect(db.tryAcquirePositionLock("a")).toBe(true);
     expect(db.tryAcquirePositionLock("b")).toBe(false);
     db.releasePositionLock();
     expect(db.tryAcquirePositionLock("b")).toBe(true);
+    db.db.close();
+    cleanup(dbPath);
   });
 });
 
 describe("session persistence", () => {
-  const path = `/tmp/shortline-session-${process.pid}.db`;
+  let dbPath = "";
   beforeEach(() => {
-    process.env.DATABASE_PATH = path;
+    dbPath = tempDb();
     clearSessionCache();
   });
   afterEach(() => {
     clearSessionCache();
-    for (const f of [path, path + "-wal", path + "-shm"]) {
-      if (fs.existsSync(f)) fs.unlinkSync(f);
-    }
+    cleanup(dbPath);
   });
 
-  it("restores a session from sqlite after the memory cache is cleared", () => {
-    const db = new DatabaseManager();
+  it("restores a session from an isolated sqlite file after the memory cache is cleared", () => {
+    const db = new DatabaseManager(dbPath);
     const id = createSession("admin", db);
     clearSessionCache();
     expect(getSession(id)).toBeNull();
     expect(getSession(id, db)?.username).toBe("admin");
+    db.db.close();
   });
 
   it("rejects an expired session and logout removes it", () => {
-    const db = new DatabaseManager();
+    const db = new DatabaseManager(dbPath);
     const id = createSession("admin", db);
     db.db.prepare(`UPDATE sessions SET expires = ? WHERE id = ?`).run(Date.now() - 1000, id);
     clearSessionCache();
@@ -45,29 +59,44 @@ describe("session persistence", () => {
     destroySession(id2, db);
     clearSessionCache();
     expect(getSession(id2, db)).toBeNull();
+    db.db.close();
   });
 });
 
 describe("protection verification", () => {
-  it("requires reduce-only, matching product, active status and full size", () => {
-    const position = { product_id: "12", size: "1.5" };
-    const orders = [
-      { product_id: 12, stop_order_type: "stop_loss_order", reduce_only: true, state: "open", size: "1.5", stop_price: "110" },
-      { product_id: "12", stop_order_type: "take_profit_order", reduce_only: "true", status: "open", size: "1.5", stop_price: "90" },
-    ];
-    const result = evaluateProtection(position, orders);
+  const position = { product_id: "12", size: "1.5" };
+  const valid = [
+    { product_id: 12, side: "buy", stop_order_type: "stop_loss_order", reduce_only: true, state: "open", size: "1.5", stop_price: "110" },
+    { product_id: "12", side: "buy", stop_order_type: "take_profit_order", reduce_only: "true", status: "open", size: "1.5", stop_price: "90" },
+  ];
+
+  it("verifies explicit active reduce-only buy orders that cover the short", () => {
+    const result = evaluateProtection(position, valid);
     expect(result.verified).toBe(true);
     expect(result.status).toBe("VERIFIED");
   });
 
+  it("does not treat missing status as active", () => {
+    const orders = valid.map((o) => ({ ...o, state: undefined, status: undefined }));
+    expect(evaluateProtection(position, orders).status).toBe("UNVERIFIED");
+  });
+
+  it("does not treat cancelled orders as active", () => {
+    const orders = valid.map((o) => ({ ...o, state: "cancelled" }));
+    expect(evaluateProtection(position, orders).status).toBe("UNVERIFIED");
+  });
+
+  it("rejects a sell-side order that would not close a short", () => {
+    const orders = valid.map((o) => ({ ...o, side: "sell" }));
+    expect(evaluateProtection(position, orders).status).toBe("UNVERIFIED");
+  });
+
   it("does not verify partial coverage or a different product", () => {
-    const position = { product_id: 5, size: 2 };
+    const pos = { product_id: 5, size: 2 };
     const orders = [
-      { product_id: 5, stop_order_type: "stop_loss_order", reduce_only: "true", state: "open", size: "1" },
-      { product_id: 9, stop_order_type: "take_profit_order", reduce_only: true, state: "open", size: "2" },
+      { product_id: 5, side: "buy", stop_order_type: "stop_loss_order", reduce_only: "true", state: "open", size: "1" },
+      { product_id: 9, side: "buy", stop_order_type: "take_profit_order", reduce_only: true, state: "open", size: "2" },
     ];
-    const result = evaluateProtection(position, orders);
-    expect(result.verified).toBe(false);
-    expect(result.status).toBe("UNVERIFIED");
+    expect(evaluateProtection(pos, orders).status).toBe("UNVERIFIED");
   });
 });
