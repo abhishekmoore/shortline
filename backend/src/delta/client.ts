@@ -77,10 +77,17 @@ export class DeltaClient {
   }
 
   async getCandles(symbol: string, resolution: string, start?: number, end?: number): Promise<any[]> {
-    const query: Record<string, string | number> = { symbol, resolution };
-    if (start) query.start = start;
-    if (end) query.end = end;
-    return this.request("GET", "/v2/history/candles", undefined, query);
+    const now = Math.floor(Date.now() / 1000);
+    const windowSec = resolution === "15m" ? 2 * 24 * 60 * 60 : 24 * 60 * 60;
+    const query: Record<string, string | number> = {
+      symbol,
+      resolution,
+      start: start ?? now - windowSec,
+      end: end ?? now,
+    };
+    const candles = await this.request<any[]>("GET", "/v2/history/candles", undefined, query);
+    if (!Array.isArray(candles)) return [];
+    return [...candles].sort((a, b) => Number(a.time || 0) - Number(b.time || 0));
   }
 
   async getWalletBalances(): Promise<any[]> {

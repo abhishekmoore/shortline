@@ -89,10 +89,16 @@ export default function App() {
     refreshAccount();
     refreshActivity();
     const timer = setInterval(() => {
-      refreshStatus();
       refreshActivity();
-    }, 2000);
-    return () => clearInterval(timer);
+    }, 10000);
+    const statusTimer = setInterval(() => {
+      refreshStatus();
+      refreshAccount();
+    }, 60000);
+    return () => {
+      clearInterval(timer);
+      clearInterval(statusTimer);
+    };
   }, [loggedIn]);
 
   if (!loggedIn) {
@@ -110,7 +116,7 @@ export default function App() {
   }
 
   const state = status?.state;
-  const statusStale = !statusFresh || !statusAt || Date.now() - statusAt > 6000;
+  const statusStale = !statusFresh || !statusAt || Date.now() - statusAt > 90000;
   const controlsDisabled = !status || statusStale || !state;
   const exposure = (status?.openPositionCount || 0) > 0 || status?.exposureUncertain;
   const canStart = !controlsDisabled && (state === "STOPPED" || state === "PAUSED");

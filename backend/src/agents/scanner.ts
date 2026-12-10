@@ -24,7 +24,9 @@ export class ScannerAgent extends BaseAgent {
       this.symbol = p.symbol;
       this.activity = `evaluating ${p.symbol}`;
       try {
-        const candles = await this.client.getCandles(p.symbol, "15m");
+        const now = Math.floor(Date.now() / 1000);
+        const candles = await this.client.getCandles(p.symbol, "15m", now - 2 * 24 * 60 * 60, now);
+        await new Promise((r) => setTimeout(r, 250));
         if (!candles || candles.length < 50) {
           this.symbolProgress.push({ symbol: p.symbol, outcome: "SKIPPED", reason: "INSUFFICIENT_CANDLES" });
           recordActivity({ severity: "info", component: this.name, symbol: p.symbol, message: "skipped symbol", details: { reason: "INSUFFICIENT_CANDLES" } });
