@@ -311,8 +311,19 @@ export class Orchestrator {
           }
         }
 
-        if (this.state === "RUNNING" && this.entriesEnabled && !this.exposureUncertain && this.openPositionCount < config.MAX_OPEN_POSITIONS) {
-          for (const cand of this.lastCandidates.slice(0, 3)) {
+        if (this.state === "RUNNING") {
+          const gate = this.entryGateReason();
+          if (gate) {
+            this.technical.note("WAITING", `not evaluating entries — ${gate}`, gate);
+            this.trap.note("WAITING", `not evaluating entries — ${gate}`, gate);
+            this.plannerStatus = { status: "WAITING", activity: gate, lastResult: { reason: gate } };
+            for (const trail of this.lastTrail) {
+              trail.status = "WAITING";
+              trail.steps.push({ agent: "pipeline", decision: "WAITING", evidence: gate, reason: `Technical and execution did not run: ${gate}`, ts: new Date().toISOString() });
+            }
+            recordActivity({ severity: "warn", component: "orchestrator", message: "entry pipeline skipped", details: { reason: gate, candidates: this.lastCandidates.length } });
+          } else {
+            for (const cand of this.lastCandidates.slice(0, 3)) {
             const tech = await this.technical.run(cand) as any;
             recordActivity({ severity: "info", component: "TechnicalShort", symbol: cand.symbol, message: tech.decision, details: tech });
             const trail = this.lastTrail.find((t) => t.symbol === cand.symbol);
@@ -429,6 +440,9 @@ export class Orchestrator {
                 await this.finalizeExecution(ownedGeneration);
               }
             }
+            }
+            if (this.trap.status === "IDLE") this.trap.note("WAITING", "no technical SHORT candidate this cycle", "no SHORT setup reached the trap auditor");
+            if (this.plannerStatus.status === "IDLE") this.plannerStatus = { status: "WAITING", activity: "no plan attempted", lastResult: { reason: "no candidate reached the planner" } };
           }
         }
 
@@ -440,6 +454,13 @@ export class Orchestrator {
       }
     }
     this.loopPromise = null;
+  }
+
+  private entryGateReason(): string | null {
+    if (!this.entriesEnabled) return this.db.isPositionLockHeld() ? "entries disabled because the position lock is held" : "entries are disabled";
+    if (this.exposureUncertain) return "exposure is uncertain";
+    if (this.openPositionCount >= config.MAX_OPEN_POSITIONS) return "maximum open positions already reached";
+    return null;
   }
 
   async finalizeExecution(ownedGeneration: number): Promise<"released" | "held" | "blocked"> {

@@ -62,6 +62,14 @@ export abstract class BaseAgent {
     });
   }
 
+  note(status: AgentStatus, activity: string, reason: string) {
+    this.status = status;
+    this.activity = activity;
+    this.lastResult = { decision: status, reason };
+    this.lastCompletedAt = new Date().toISOString();
+    recordActivity({ severity: "info", component: this.name, message: activity, details: { reason } });
+  }
+
   snapshot() {
     const result = this.lastResult as any;
     return {
