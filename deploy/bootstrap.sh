@@ -18,9 +18,10 @@ chown -R deploy:deploy /opt/shortline-new /opt/backups /var/log/shortline
 chmod 755 /opt/shortline-new /opt/backups /var/log/shortline
 
 # Ubuntu 24.04 systemctl path is /usr/bin/systemctl
+# Rules match the exact arguments used by deploy.sh and rollback.sh
 SUDOERS="/etc/sudoers.d/shortline-deploy"
 cat > "$SUDOERS" <<'EOF'
-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl daemon-reload, /usr/bin/systemctl enable shortline-new, /usr/bin/systemctl restart shortline-new, /usr/bin/systemctl is-active shortline-new, /usr/bin/systemctl status shortline-new
+deploy ALL=(root) NOPASSWD: /usr/bin/systemctl daemon-reload, /usr/bin/systemctl enable shortline-new, /usr/bin/systemctl restart shortline-new, /usr/bin/systemctl is-active --quiet shortline-new, /usr/bin/systemctl status shortline-new
 EOF
 chmod 440 "$SUDOERS"
 
