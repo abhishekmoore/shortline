@@ -31,7 +31,7 @@ export class DeltaApiError extends Error {
   constructor(status: number, body: any) {
     const error = body?.error;
     const code = typeof error === "string" ? error : error?.code || body?.code || null;
-    const message = body?.message || error?.message || (typeof error === "string" ? error : null);
+    const message = body?.message || error?.message || (typeof error === "string" ? error : null) || body?.raw || null;
     super(message || code || `Delta API error (${status})`);
     this.name = "DeltaApiError";
     this.status = status;
@@ -66,11 +66,13 @@ export class DeltaClient {
 
     const url = `${this.baseUrl}${path}${qs}`;
     const res = await fetch(url, { method, headers, body: payload || undefined });
-    const json = await res.json().catch(() => ({}));
+    const raw = await res.text();
+    let json: any = {};
+    try { json = raw ? JSON.parse(raw) : {}; } catch { json = { raw }; }
 
     if (!res.ok || json.success === false) {
       const err = new DeltaApiError(res.status, json);
-      logger.error({ path, status: err.status, code: err.code, message: err.deltaMessage, body: json }, "Delta API error");
+      logger.error({ method, path, url, status: err.status, code: err.code, message: err.deltaMessage, body: json }, "Delta API error");
       throw err;
     }
     return (json.result ?? json) as T;
@@ -159,7 +161,7 @@ export class DeltaClient {
   }
 
   async setLeverage(productId: number, leverage: number): Promise<any> {
-    return this.request("POST", "/v2/orders/leverage", { product_id: productId, leverage });
+    return this.request("POST", `/v2/products/${productId}/orders/leverage`, { leverage: String(leverage) });
   }
 
   async getProfile(): Promise<any> {

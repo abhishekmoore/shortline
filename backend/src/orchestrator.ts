@@ -349,6 +349,7 @@ export class Orchestrator {
                     leverage: plan.leverage,
                   },
                 });
+                break;
               } finally {
                 const exposure = this.positions.hasUnresolvedExposure();
                 const liveCount = await this.positions.getOpenPositionCount();
