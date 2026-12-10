@@ -333,17 +333,26 @@ export class Orchestrator {
               }
               try {
                 const result = await this.execution.executeShort(plan);
+                if (result.exposure) {
+                  this.entriesEnabled = false;
+                  this.exposureUncertain = result.stage === "PROTECTION_FAILED";
+                  this.openPositionCount = Math.max(this.openPositionCount, 1);
+                  this.lastError = result.error || "EXPOSURE_REMAINS";
+                }
                 recordActivity({
-                  severity: result.success ? "info" : "warn",
+                  severity: result.success ? "info" : result.exposure ? "error" : "warn",
                   component: "execution",
                   symbol: plan.symbol,
-                  message: result.success ? "POSITION_PROTECTED" : "ORDER_REJECTED",
+                  message: result.success ? "POSITION_PROTECTED" : result.exposure ? "PROTECTION_FAILURE_EXPOSURE" : "ORDER_REJECTED",
                   details: {
                     success: result.success,
                     error: result.error,
                     status: result.status,
                     code: result.code,
                     message: result.message,
+                    stage: result.stage,
+                    exposure: result.exposure,
+                    filledQuantity: result.filledQuantity,
                     productId: plan.productId,
                     quantity: plan.quantity,
                     leverage: plan.leverage,

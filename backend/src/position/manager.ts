@@ -40,6 +40,13 @@ export function evaluateProtection(position: any, orders: any[]): { stopLoss: an
 export class PositionManager {
   constructor(private delta: DeltaClient, private db: DatabaseManager) {}
 
+  recordOpenExposure(symbol: string, quantity: number, entryPrice: number): void {
+    this.db.db.prepare(`
+      INSERT OR REPLACE INTO positions (symbol, side, quantity, entry_price, status)
+      VALUES (?, 'SHORT', ?, ?, 'open')
+    `).run(symbol, quantity, entryPrice);
+  }
+
   async getOpenPositionCount(): Promise<number> {
     const positions = await this.delta.getPositions();
     return positions.filter((p: any) => Math.abs(parseFloat(p.size || p.quantity || "0")) > 0).length;

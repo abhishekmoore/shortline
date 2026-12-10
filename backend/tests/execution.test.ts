@@ -13,7 +13,9 @@ describe("ExecutionEngine partial fills and protection", () => {
         .mockResolvedValueOnce({ id: "tp-1" }),
     };
     const mockPositions = {
-      verifyProtectiveOrders: vi.fn().mockResolvedValue({ slPresent: true, tpPresent: true }),
+      verifyProtectiveOrders: vi.fn().mockResolvedValue({ slPresent: true, tpPresent: true, verified: true }),
+      recordOpenExposure: vi.fn(),
+      emergencyClose: vi.fn(),
     };
 
     const engine = new ExecutionEngine(mockClient as any, mockPositions as any);
@@ -47,13 +49,85 @@ describe("ExecutionEngine partial fills and protection", () => {
       placeOrder: vi.fn().mockResolvedValue({ id: "e", state: "closed", filled_size: "1", average_fill_price: "100" }),
     };
     const mockPositions = {
-      verifyProtectiveOrders: vi.fn().mockResolvedValue({ slPresent: false, tpPresent: true }),
+      verifyProtectiveOrders: vi.fn().mockResolvedValue({ slPresent: false, tpPresent: true, verified: false }),
+      recordOpenExposure: vi.fn(),
+      emergencyClose: vi.fn().mockResolvedValue({ success: false, remaining: 1, error: "EMERGENCY_CLOSE_REJECTED" }),
     };
     const engine = new ExecutionEngine(mockClient as any, mockPositions as any);
     const plan = { symbol: "SOLUSD", productId: 1, side: "SHORT" as const, entryPrice: 100, stopLoss: 105, takeProfit: 95, quantity: 1, leverage: 3, allocatedMargin: 10, notional: 30, estimatedRisk: 5, clientOrderId: "x" };
     const result = await engine.executeShort(plan);
     expect(result.success).toBe(false);
-    expect(result.error).toBe("PROTECTIVE_ORDERS_NOT_CONFIRMED");
+    expect(result.stage).toBe("PROTECTION_FAILED");
+    expect(result.error).toBe("PROTECTION_UNVERIFIED");
+    expect(result.exposure).toBe(true);
+    expect(mockPositions.recordOpenExposure).toHaveBeenCalledWith("SOLUSD", 1, 100);
+  });
+});
+
+describe("protection failure handling", () => {
+  const plan = { symbol: "SOLUSD", productId: 1, side: "SHORT" as const, entryPrice: 100, stopLoss: 105, takeProfit: 95, quantity: 1, leverage: 3, allocatedMargin: 10, notional: 30, estimatedRisk: 5, clientOrderId: "x" };
+
+  function positions(close: any) {
+    return {
+      verifyProtectiveOrders: vi.fn(),
+      recordOpenExposure: vi.fn(),
+      emergencyClose: vi.fn().mockResolvedValue(close),
+    };
+  }
+
+  it("treats an entry rejection as no exposure", async () => {
+    const err = new DeltaApiError(400, { success: false, error: "InsufficientMargin", message: "not enough margin" });
+    const mockClient = { setLeverage: vi.fn().mockResolvedValue({}), placeOrder: vi.fn().mockRejectedValue(err) };
+    const mockPositions = positions({ success: true, remaining: 0 });
+    const result = await new ExecutionEngine(mockClient as any, mockPositions as any).executeShort(plan);
+    expect(result.stage).toBe("ENTRY_REJECTED");
+    expect(result.exposure).toBe(false);
+    expect(mockPositions.recordOpenExposure).not.toHaveBeenCalled();
+  });
+
+  it("records exposure and keeps it when stop-loss is rejected and emergency close fails", async () => {
+    const mockClient = {
+      setLeverage: vi.fn().mockResolvedValue({}),
+      placeOrder: vi.fn()
+        .mockResolvedValueOnce({ id: "e", state: "closed", filled_size: "1", average_fill_price: "100" })
+        .mockRejectedValueOnce(new DeltaApiError(400, { error: "InvalidProduct" })),
+    };
+    const mockPositions = positions({ success: false, remaining: 1, error: "EMERGENCY_CLOSE_REJECTED" });
+    const result = await new ExecutionEngine(mockClient as any, mockPositions as any).executeShort(plan);
+    expect(result.error).toBe("STOP_LOSS_REJECTED");
+    expect(result.exposure).toBe(true);
+    expect(result.stage).toBe("PROTECTION_FAILED");
+    expect(mockPositions.recordOpenExposure).toHaveBeenCalled();
+  });
+
+  it("records exposure when take-profit is rejected", async () => {
+    const mockClient = {
+      setLeverage: vi.fn().mockResolvedValue({}),
+      placeOrder: vi.fn()
+        .mockResolvedValueOnce({ id: "e", state: "closed", filled_size: "1", average_fill_price: "100" })
+        .mockResolvedValueOnce({ id: "sl" })
+        .mockRejectedValueOnce(new DeltaApiError(400, { error: "InvalidProduct" })),
+    };
+    const mockPositions = positions({ success: false, remaining: 1, error: "EMERGENCY_CLOSE_REJECTED" });
+    const result = await new ExecutionEngine(mockClient as any, mockPositions as any).executeShort(plan);
+    expect(result.error).toBe("TAKE_PROFIT_REJECTED");
+    expect(result.exposure).toBe(true);
+    expect(mockClient.placeOrder.mock.calls[1][0].size).toBe(1);
+  });
+
+  it("clears exposure only when emergency close confirms flat", async () => {
+    const mockClient = {
+      setLeverage: vi.fn().mockResolvedValue({}),
+      placeOrder: vi.fn()
+        .mockResolvedValueOnce({ id: "e", state: "closed", filled_size: "0.5", average_fill_price: "100" })
+        .mockRejectedValueOnce(new Error("sl failed")),
+    };
+    const mockPositions = positions({ success: true, remaining: 0 });
+    const result = await new ExecutionEngine(mockClient as any, mockPositions as any).executeShort(plan);
+    expect(result.partial).toBe(true);
+    expect(result.filledQuantity).toBe(0.5);
+    expect(result.exposure).toBe(false);
+    expect(result.message).toBe("Emergency close confirmed flat");
   });
 });
 

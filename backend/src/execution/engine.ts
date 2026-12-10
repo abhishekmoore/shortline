@@ -15,6 +15,8 @@ export interface ExecutionResult {
   message?: string | null;
   protected?: boolean;
   partial?: boolean;
+  exposure?: boolean;
+  stage?: "ENTRY_REJECTED" | "ENTRY_NOT_FILLED" | "PROTECTION_FAILED" | "PROTECTED";
 }
 
 export class ExecutionEngine {
@@ -25,6 +27,8 @@ export class ExecutionEngine {
 
   async executeShort(plan: TradePlan): Promise<ExecutionResult> {
     const correlationId = crypto.randomUUID();
+    let filledQty = 0;
+    let fillPrice = plan.entryPrice;
 
     logEvent({
       eventId: crypto.randomUUID(),
@@ -49,7 +53,6 @@ export class ExecutionEngine {
 
     try {
       await this.client.setLeverage(plan.productId, plan.leverage);
-
       const entryOrder = await this.client.placeOrder({
         product_id: plan.productId,
         size: plan.quantity,
@@ -59,78 +62,66 @@ export class ExecutionEngine {
         time_in_force: "ioc",
       });
 
-      const filledQty = parseFloat(entryOrder?.filled_size || entryOrder?.size || "0");
+      filledQty = parseFloat(entryOrder?.filled_size || "0");
       const state = entryOrder?.state;
-      const isFilled = state === "closed" || filledQty > 0;
-
-      if (!isFilled || filledQty <= 0) {
-        return { success: false, error: "ENTRY_NOT_FILLED", filledQuantity: 0 };
+      if (!(state === "closed" || filledQty > 0) || filledQty <= 0) {
+        return { success: false, error: "ENTRY_NOT_FILLED", filledQuantity: 0, exposure: false, stage: "ENTRY_NOT_FILLED" };
       }
 
-      const fillPrice = parseFloat(entryOrder.average_fill_price || plan.entryPrice);
+      fillPrice = parseFloat(entryOrder.average_fill_price || plan.entryPrice);
       const partial = filledQty < plan.quantity;
 
-      await this.client.placeOrder({
-        product_id: plan.productId,
-        size: filledQty,
-        side: "buy",
-        order_type: "market_order",
-        reduce_only: "true",
-        stop_order_type: "stop_loss_order",
-        stop_price: plan.stopLoss.toString(),
-        client_order_id: `${plan.clientOrderId}-sl`,
-      });
-
-      await this.client.placeOrder({
-        product_id: plan.productId,
-        size: filledQty,
-        side: "buy",
-        order_type: "limit_order",
-        limit_price: plan.takeProfit.toString(),
-        reduce_only: "true",
-        stop_order_type: "take_profit_order",
-        stop_price: plan.takeProfit.toString(),
-        client_order_id: `${plan.clientOrderId}-tp`,
-      });
-
-      const protection = await this.positions.verifyProtectiveOrders(plan.productId, filledQty);
-      if (!protection.slPresent || !protection.tpPresent) {
-        logEvent({
-          eventId: crypto.randomUUID(),
-          severity: "critical",
-          component: "execution",
-          message: "Protective orders not confirmed for filled quantity",
-          symbol: plan.symbol,
-          correlationId,
-          data: { ...protection, filledQty },
+      try {
+        await this.client.placeOrder({
+          product_id: plan.productId, size: filledQty, side: "buy", order_type: "market_order",
+          reduce_only: "true", stop_order_type: "stop_loss_order", stop_price: plan.stopLoss.toString(),
+          client_order_id: `${plan.clientOrderId}-sl`,
         });
-        return { success: false, error: "PROTECTIVE_ORDERS_NOT_CONFIRMED", fillPrice, filledQuantity: filledQty, partial };
+      } catch (err) {
+        return this.handleProtectionFailure(plan, filledQty, fillPrice, partial, "STOP_LOSS_REJECTED", err, correlationId);
       }
 
-      logEvent({
-        eventId: crypto.randomUUID(),
-        severity: "info",
-        component: "execution",
-        message: "SHORT position opened and protected",
-        symbol: plan.symbol,
-        correlationId,
-        data: { fillPrice, filledQuantity: filledQty, partial },
-      });
+      try {
+        await this.client.placeOrder({
+          product_id: plan.productId, size: filledQty, side: "buy", order_type: "limit_order",
+          limit_price: plan.takeProfit.toString(), reduce_only: "true", stop_order_type: "take_profit_order",
+          stop_price: plan.takeProfit.toString(), client_order_id: `${plan.clientOrderId}-tp`,
+        });
+      } catch (err) {
+        return this.handleProtectionFailure(plan, filledQty, fillPrice, partial, "TAKE_PROFIT_REJECTED", err, correlationId);
+      }
 
-      return {
-        success: true,
-        orderId: entryOrder.id,
-        fillPrice,
-        filledQuantity: filledQty,
-        protected: true,
-        partial,
-      };
+      const protection = await this.positions.verifyProtectiveOrders(plan.productId, filledQty);
+      if (!protection.verified || !protection.slPresent || !protection.tpPresent) {
+        return this.handleProtectionFailure(plan, filledQty, fillPrice, partial, "PROTECTION_UNVERIFIED", protection, correlationId);
+      }
+
+      return { success: true, orderId: entryOrder.id, fillPrice, filledQuantity: filledQty, protected: true, partial, exposure: true, stage: "PROTECTED" };
     } catch (err: any) {
+      if (filledQty > 0) return this.handleProtectionFailure(plan, filledQty, fillPrice, filledQty < plan.quantity, "PROTECTION_FAILED", err, correlationId);
       const status = err instanceof DeltaApiError ? err.status : undefined;
       const code = err instanceof DeltaApiError ? err.code : null;
       const message = err instanceof DeltaApiError ? err.deltaMessage : err?.message;
-      logger.error({ symbol: plan.symbol, status, code, message }, "Execution failed");
-      return { success: false, error: code || message || "EXECUTION_FAILED", status, code, message };
+      logger.error({ symbol: plan.symbol, status, code, message }, "Entry rejected");
+      return { success: false, error: code || message || "EXECUTION_FAILED", status, code, message, exposure: false, stage: "ENTRY_REJECTED" };
     }
+  }
+
+  private async handleProtectionFailure(plan: TradePlan, filledQty: number, fillPrice: number, partial: boolean, reason: string, cause: unknown, correlationId: string): Promise<ExecutionResult> {
+    this.positions.recordOpenExposure(plan.symbol, filledQty, fillPrice);
+    logEvent({
+      eventId: crypto.randomUUID(),
+      severity: "critical",
+      component: "execution",
+      message: "Entry filled but protection failed — exposure recorded",
+      symbol: plan.symbol,
+      correlationId,
+      data: { reason, filledQty, fillPrice, cause: cause instanceof Error ? cause.message : cause },
+    });
+    const close = await this.positions.emergencyClose(plan.symbol);
+    if (close.success && close.remaining === 0) {
+      return { success: false, error: reason, fillPrice, filledQuantity: filledQty, partial, exposure: false, stage: "PROTECTION_FAILED", message: "Emergency close confirmed flat" };
+    }
+    return { success: false, error: reason, fillPrice, filledQuantity: filledQty, partial, exposure: true, stage: "PROTECTION_FAILED", message: close.error || "Emergency close did not confirm flat" };
   }
 }
