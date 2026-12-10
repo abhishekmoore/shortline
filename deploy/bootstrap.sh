@@ -13,9 +13,9 @@ if ! id deploy &>/dev/null; then
   exit 1
 fi
 
-mkdir -p /opt/shortline-new /opt/backups /var/log/shortline
-chown -R deploy:deploy /opt/shortline-new /opt/backups /var/log/shortline
-chmod 755 /opt/shortline-new /opt/backups /var/log/shortline
+mkdir -p /opt/shortline-new /opt/backups /opt/shortline-staging /var/log/shortline
+chown -R deploy:deploy /opt/shortline-new /opt/backups /opt/shortline-staging /var/log/shortline
+chmod 755 /opt/shortline-new /opt/backups /opt/shortline-staging /var/log/shortline
 
 # Ubuntu 24.04 systemctl path is /usr/bin/systemctl
 # Rules match the exact arguments used by deploy.sh and rollback.sh

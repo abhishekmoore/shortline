@@ -9,7 +9,8 @@ APP_DIR="/opt/shortline-new"
 BACKUP_ROOT="/opt/backups"
 LOCK="/tmp/shortline-deploy.lock"
 STAMP=$(date +%F-%H%M%S)
-STAGING="/opt/shortline-staging-$STAMP"
+STAGING_PARENT="/opt/shortline-staging"
+STAGING="$STAGING_PARENT/$STAMP"
 PREVIOUS=""
 TMP_ENV=""
 TMP_DATA=""
@@ -80,6 +81,12 @@ if ! cp -a "$APP_DIR" "$BACKUP_ROOT/shortline-new-$STAMP"; then
   exit 1
 fi
 echo "Backup created: $BACKUP_ROOT/shortline-new-$STAMP"
+
+# Staging parent must exist and be writable (created by bootstrap)
+if [[ ! -d "$STAGING_PARENT" || ! -w "$STAGING_PARENT" ]]; then
+  echo "ERROR: $STAGING_PARENT does not exist or is not writable. Re-run bootstrap as root."
+  exit 1
+fi
 
 # Clone and build in staging on the same filesystem
 if ! git clone --depth 1 https://github.com/abhishekmoore/shortline.git "$STAGING"; then
