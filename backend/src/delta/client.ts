@@ -79,11 +79,16 @@ export class DeltaClient {
   async getCandles(symbol: string, resolution: string, start?: number, end?: number): Promise<any[]> {
     const now = Math.floor(Date.now() / 1000);
     const windowSec = resolution === "15m" ? 2 * 24 * 60 * 60 : 24 * 60 * 60;
+    const startSec = Math.floor(Number(start ?? now - windowSec));
+    const endSec = Math.floor(Number(end ?? now));
+    if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || startSec >= endSec) {
+      throw new Error("Invalid candle window");
+    }
     const query: Record<string, string | number> = {
       symbol,
       resolution,
-      start: start ?? now - windowSec,
-      end: end ?? now,
+      start: String(startSec),
+      end: String(endSec),
     };
     const candles = await this.request<any[]>("GET", "/v2/history/candles", undefined, query);
     if (!Array.isArray(candles)) return [];

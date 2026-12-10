@@ -39,6 +39,8 @@ export default function App() {
   }
 
   async function refreshStatus() {
+    const now = Date.now();
+    if (now - statusAt < 50000 && statusFresh) return;
     try {
       const res = await fetch("/admin/status", { credentials: "include" });
       if (!res.ok) {

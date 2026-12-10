@@ -174,7 +174,7 @@ export class Orchestrator {
         }
 
         if (this.state !== "RUNNING" && this.state !== "PAUSED") {
-          await new Promise((r) => setTimeout(r, 1000));
+          await new Promise((r) => setTimeout(r, 5000));
           continue;
         }
 
@@ -281,7 +281,7 @@ export class Orchestrator {
           }
         }
 
-        await new Promise((r) => setTimeout(r, this.state === "PAUSED" ? 5000 : 10000));
+        await new Promise((r) => setTimeout(r, 10000));
       } catch (err) {
         this.lastError = err instanceof Error ? err.message : String(err);
         recordActivity({ severity: "error", component: "orchestrator", message: this.lastError });
