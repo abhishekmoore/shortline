@@ -1,11 +1,16 @@
 import React, { useState, useEffect } from "react";
 
+function money(value: number | null | undefined) {
+  if (value === null || value === undefined || Number.isNaN(value)) return "unavailable";
+  return value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 export default function App() {
   const [loggedIn, setLoggedIn] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [status, setStatus] = useState<any>(null);
-  const [wallet, setWallet] = useState<any>(null);
+  const [account, setAccount] = useState<any>(null);
   const [candles, setCandles] = useState<any[]>([]);
   const [message, setMessage] = useState("");
   const [symbol, setSymbol] = useState("SOLUSD");
@@ -32,9 +37,11 @@ export default function App() {
     if (res.ok) setStatus(await res.json());
   }
 
-  async function refreshWallet() {
-    const res = await fetch("/admin/wallet", { credentials: "include" });
-    if (res.ok) setWallet(await res.json());
+  async function refreshAccount() {
+    const res = await fetch("/admin/account", { credentials: "include" });
+    const body = await res.json().catch(() => null);
+    setAccount(body);
+    if (!res.ok) setMessage(body?.error || "Account refresh failed");
   }
 
   async function loadCandles() {
@@ -54,7 +61,10 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (loggedIn) refreshStatus();
+    if (loggedIn) {
+      refreshStatus();
+      refreshAccount();
+    }
   }, [loggedIn]);
 
   if (!loggedIn) {
@@ -72,6 +82,7 @@ export default function App() {
   }
 
   const lastClose = candles.length ? candles[candles.length - 1]?.close : null;
+  const accountOk = account?.connected && account?.source === "usd" && account?.availableBalance !== null;
 
   return (
     <div style={{ fontFamily: "system-ui", padding: 24, background: "#0f172a", color: "#e2e8f0", minHeight: "100vh" }}>
@@ -82,7 +93,7 @@ export default function App() {
         <button onClick={() => action("/admin/start")}>START</button>
         <button onClick={() => action("/admin/stop")}>STOP</button>
         <button onClick={refreshStatus}>Status</button>
-        <button onClick={refreshWallet}>Wallet</button>
+        <button onClick={refreshAccount}>Wallet</button>
         <button onClick={emergencyClose} style={{ background: "#7f1d1d" }}>EMERGENCY CLOSE</button>
       </div>
       {message && <p style={{ fontSize: 14, opacity: 0.8 }}>{message}</p>}
@@ -90,23 +101,45 @@ export default function App() {
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 24, marginTop: 24 }}>
         <section>
           <h2>Account</h2>
-          <pre style={{ background: "#1e293b", padding: 12, borderRadius: 8, fontSize: 13, overflow: "auto" }}>
-            {wallet ? JSON.stringify(wallet, null, 2) : "Click Wallet"}
-          </pre>
+          <div style={{ background: "#1e293b", padding: 12, borderRadius: 8, fontSize: 14 }}>
+            <p>Exchange: {account?.connected ? "connected" : "unavailable"}</p>
+            <p>Asset: {account?.asset || "USD"}</p>
+            <p>USD balance: {money(account?.balance)}</p>
+            <p>Available: {money(account?.availableBalance)}</p>
+            <p>Blocked margin: {money(account?.blockedMargin)}</p>
+            <p>Order margin: {money(account?.orderMargin)}</p>
+            <p>Position margin: {money(account?.positionMargin)}</p>
+            <p>Last refresh: {account?.refreshedAt || "not loaded"}</p>
+            {account?.error && <p style={{ color: "#fca5a5" }}>Error: {account.error}</p>}
+          </div>
         </section>
         <section>
           <h2>Position</h2>
           <p>{status?.openPositionCount > 0 ? `${status.openPositionCount} open` : "NO OPEN POSITION"}</p>
           <p>Trading enabled: {status?.tradingEnabled ? "YES" : "NO"}</p>
-          <p>Available balance: {status?.availableBalance ?? "—"}</p>
+          <p>Account sync: {accountOk ? "OK" : account?.error ? "ERROR" : "not loaded"}</p>
+          <p>Available for sizing: {money(account?.availableBalance)}</p>
         </section>
       </div>
 
       <section style={{ marginTop: 24 }}>
         <h2>Agents</h2>
-        <ul style={{ columns: 2 }}>
+        <ul>
           {(status?.agents || []).map((a: any) => (
-            <li key={a.name}>{a.name}: {a.status}</li>
+            <li key={a.name}>
+              {a.name}: {a.status}
+              {a.lastError ? ` — error: ${a.lastError}` : ""}
+              {a.lastRun ? ` — last run ${a.lastRun}` : ""}
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section style={{ marginTop: 24 }}>
+        <h2>Execution pipeline</h2>
+        <ul>
+          {(status?.pipeline || [{ name: "TradePlanner", role: "execution-pipeline", status: "ready" }]).map((p: any) => (
+            <li key={p.name}>{p.name}: {p.role} · {p.status}{p.note ? ` — ${p.note}` : ""}</li>
           ))}
         </ul>
       </section>

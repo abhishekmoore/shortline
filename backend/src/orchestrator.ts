@@ -1,4 +1,5 @@
 import { DeltaClient } from "./delta/client.js";
+import { selectFuturesWallet } from "./delta/wallet.js";
 import { RiskEngine } from "./risk/engine.js";
 import { DatabaseManager } from "./db/schema.js";
 import { ScannerAgent } from "./agents/scanner.js";
@@ -50,7 +51,8 @@ export class Orchestrator {
 
     try {
       const balances = await this.delta.getWalletBalances();
-      this.availableBalance = parseFloat(balances?.[0]?.available_balance || balances?.[0]?.balance || "0");
+      const wallet = selectFuturesWallet(balances);
+      this.availableBalance = wallet.availableBalance ?? 0;
     } catch (e) {
       logger.warn(e, "Wallet refresh failed");
     }
@@ -72,6 +74,14 @@ export class Orchestrator {
     while (this.running) {
       try {
         this.openPositionCount = await this.positions.getOpenPositionCount();
+
+        try {
+          const balances = await this.delta.getWalletBalances();
+          const wallet = selectFuturesWallet(balances);
+          if (wallet.availableBalance !== null) this.availableBalance = wallet.availableBalance;
+        } catch {
+          // keep last known balance; do not treat a failed refresh as zero
+        }
 
         await Promise.all([
           this.sentiment.execute().catch(() => {}),
@@ -166,6 +176,9 @@ export class Orchestrator {
         lastRun: a.lastRun,
         lastError: a.lastError,
       })),
+      pipeline: [
+        { name: "TradePlanner", role: "execution-pipeline", status: "ready", note: "Plans size, SL and TP after risk approval. Not an autonomous scanner." },
+      ],
       candidateCount: this.lastCandidates.length,
       topCandidate: this.lastCandidates[0] ?? null,
     };

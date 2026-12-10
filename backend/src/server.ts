@@ -6,6 +6,7 @@ import { logger } from "./logger.js";
 import { Orchestrator } from "./orchestrator.js";
 import { getAdminHash, verifyPassword, createSession, getSession, destroySession } from "./auth.js";
 import { DeltaClient } from "./delta/client.js";
+import { selectFuturesWallet } from "./delta/wallet.js";
 import { PositionManager } from "./position/manager.js";
 import { DatabaseManager } from "./db/schema.js";
 
@@ -81,6 +82,41 @@ app.get("/admin/wallet", requireAuth, async (_req, res) => {
     res.json(balances);
   } catch (e: any) {
     res.status(500).json({ error: e.message });
+  }
+});
+
+app.get("/admin/account", requireAuth, async (_req, res) => {
+  try {
+    const balances = await delta.getWalletBalances();
+    const wallet = selectFuturesWallet(balances);
+    if (wallet.source === "missing") {
+      return res.status(200).json({
+        connected: true,
+        refreshedAt: new Date().toISOString(),
+        ...wallet,
+        error: "USD futures wallet not found in exchange response",
+      });
+    }
+    res.json({
+      connected: true,
+      refreshedAt: new Date().toISOString(),
+      ...wallet,
+      error: null,
+    });
+  } catch (e: any) {
+    res.status(502).json({
+      connected: false,
+      refreshedAt: new Date().toISOString(),
+      asset: "USD",
+      balance: null,
+      availableBalance: null,
+      blockedMargin: null,
+      orderMargin: null,
+      positionMargin: null,
+      commission: null,
+      source: "missing",
+      error: e.message || "Wallet request failed",
+    });
   }
 });
 
