@@ -129,6 +129,7 @@ export class Orchestrator {
     this.entriesEnabled = false;
     recordActivity({ severity: "info", component: "orchestrator", message: "PAUSE — new entries disabled; protective orders preserved" });
     await this.verifyOpenProtection();
+    await this.resolveLockOnHalt("pause_exchange_flat");
     this.state = "PAUSED";
     this.transitionLock = false;
     return { ok: true, state: this.state };
@@ -136,20 +137,32 @@ export class Orchestrator {
 
   async stop(): Promise<{ ok: boolean; state: OperatingState; error?: string }> {
     if (this.transitionLock) return { ok: false, state: this.state, error: "transition_in_progress" };
-    if (this.state === "STOPPED") return { ok: true, state: this.state };
+    if (this.state === "STOPPED" && !this.db.isPositionLockHeld()) return { ok: true, state: this.state };
     if (this.state === "STOPPING") return { ok: false, state: this.state, error: "already_stopping" };
     this.transitionLock = true;
     this.state = "STOPPING";
     this.entriesEnabled = false;
     recordActivity({ severity: "info", component: "orchestrator", message: "STOP — scanning stopped; protective orders preserved; management continues while exposure exists" });
     await this.verifyOpenProtection();
+    const lock = await this.resolveLockOnHalt("halt_exchange_flat");
     const exposure = await this.hasLiveExposure();
-    if (!exposure && !this.exposureUncertain) {
+    if (!exposure && !this.exposureUncertain && lock !== "held" && lock !== "blocked") {
       this.state = "STOPPED";
       recordActivity({ severity: "info", component: "orchestrator", message: "STOPPED — flat and reconciled" });
+    } else {
+      this.entriesEnabled = false;
     }
     this.transitionLock = false;
     return { ok: true, state: this.state };
+  }
+
+  private async resolveLockOnHalt(reason: string): Promise<"released" | "held" | "blocked"> {
+    const result = await this.positions.reconcileLock(reason, this.executionInProgress);
+    if (result.action === "blocked" || result.action === "held") {
+      this.entriesEnabled = false;
+      if (result.action === "blocked") this.exposureUncertain = true;
+    }
+    return result.action;
   }
 
   private async verifyOpenProtection() {
