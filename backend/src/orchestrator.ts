@@ -333,11 +333,11 @@ export class Orchestrator {
               }
               try {
                 const result = await this.execution.executeShort(plan);
-                if (result.exposure) {
+                if (result.exposure || result.unresolvedOrders) {
                   this.entriesEnabled = false;
-                  this.exposureUncertain = result.stage === "PROTECTION_FAILED";
-                  this.openPositionCount = Math.max(this.openPositionCount, 1);
-                  this.lastError = result.error || "EXPOSURE_REMAINS";
+                  this.exposureUncertain = true;
+                  this.openPositionCount = Math.max(this.openPositionCount, result.exposure ? 1 : this.openPositionCount);
+                  this.lastError = result.error || "UNRESOLVED_ORDERS";
                 }
                 recordActivity({
                   severity: result.success ? "info" : result.exposure ? "error" : "warn",
@@ -362,7 +362,12 @@ export class Orchestrator {
               } finally {
                 const exposure = this.positions.hasUnresolvedExposure();
                 const liveCount = await this.positions.getOpenPositionCount();
-                if (!exposure && liveCount === 0) this.db.releasePositionLock();
+                const openOrders = await this.delta.getOpenOrders().catch(() => [{ unresolved: true }]);
+                if (!exposure && liveCount === 0 && openOrders.length === 0) this.db.releasePositionLock();
+                else {
+                  this.entriesEnabled = false;
+                  this.exposureUncertain = true;
+                }
               }
             }
           }

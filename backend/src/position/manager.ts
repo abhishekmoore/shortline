@@ -110,6 +110,21 @@ export class PositionManager {
     }
   }
 
+  async cancelResidualOrders(productId: number): Promise<{ cancelled: number; remaining: number; error?: string }> {
+    try {
+      const before = await this.delta.getOpenOrders(productId);
+      const related = before.filter((o: any) => Number(o.product_id) === productId && (o.stop_order_type === "stop_loss_order" || o.stop_order_type === "take_profit_order"));
+      for (const order of related) {
+        if (order.id != null) await this.delta.cancelOrder(order.id);
+      }
+      const after = await this.delta.getOpenOrders(productId);
+      const remaining = after.filter((o: any) => Number(o.product_id) === productId).length;
+      return { cancelled: related.length, remaining };
+    } catch (err: any) {
+      return { cancelled: 0, remaining: -1, error: err?.message || "CANCEL_FAILED" };
+    }
+  }
+
   async emergencyClose(symbol: string): Promise<{ success: boolean; remaining: number; error?: string }> {
     logger.warn({ symbol }, "Emergency close initiated");
     try {

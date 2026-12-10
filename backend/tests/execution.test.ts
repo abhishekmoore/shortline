@@ -16,6 +16,7 @@ describe("ExecutionEngine partial fills and protection", () => {
       verifyProtectiveOrders: vi.fn().mockResolvedValue({ slPresent: true, tpPresent: true, verified: true }),
       recordOpenExposure: vi.fn(),
       emergencyClose: vi.fn(),
+      cancelResidualOrders: vi.fn().mockResolvedValue({ cancelled: 0, remaining: 0 }),
     };
 
     const engine = new ExecutionEngine(mockClient as any, mockPositions as any);
@@ -52,13 +53,14 @@ describe("ExecutionEngine partial fills and protection", () => {
       verifyProtectiveOrders: vi.fn().mockResolvedValue({ slPresent: false, tpPresent: true, verified: false }),
       recordOpenExposure: vi.fn(),
       emergencyClose: vi.fn().mockResolvedValue({ success: false, remaining: 1, error: "EMERGENCY_CLOSE_REJECTED" }),
+      cancelResidualOrders: vi.fn().mockResolvedValue({ cancelled: 0, remaining: 1 }),
     };
     const engine = new ExecutionEngine(mockClient as any, mockPositions as any);
     const plan = { symbol: "SOLUSD", productId: 1, side: "SHORT" as const, entryPrice: 100, stopLoss: 105, takeProfit: 95, quantity: 1, leverage: 3, allocatedMargin: 10, notional: 30, estimatedRisk: 5, clientOrderId: "x" };
     const result = await engine.executeShort(plan);
     expect(result.success).toBe(false);
     expect(result.stage).toBe("PROTECTION_FAILED");
-    expect(result.error).toBe("PROTECTION_UNVERIFIED");
+    expect(result.error).toBe("UNRESOLVED_ORDERS");
     expect(result.exposure).toBe(true);
     expect(mockPositions.recordOpenExposure).toHaveBeenCalledWith("SOLUSD", 1, 100);
   });
@@ -72,6 +74,7 @@ describe("protection failure handling", () => {
       verifyProtectiveOrders: vi.fn(),
       recordOpenExposure: vi.fn(),
       emergencyClose: vi.fn().mockResolvedValue(close),
+      cancelResidualOrders: vi.fn().mockResolvedValue({ cancelled: 0, remaining: 0 }),
     };
   }
 
@@ -127,7 +130,47 @@ describe("protection failure handling", () => {
     expect(result.partial).toBe(true);
     expect(result.filledQuantity).toBe(0.5);
     expect(result.exposure).toBe(false);
-    expect(result.message).toBe("Emergency close confirmed flat");
+    expect(result.message).toBe("Emergency close confirmed flat and residual orders cleared");
+  });
+
+  it("cancels a leftover stop-loss after emergency close and does not report flat if it remains", async () => {
+    const mockClient = {
+      setLeverage: vi.fn().mockResolvedValue({}),
+      placeOrder: vi.fn()
+        .mockResolvedValueOnce({ id: "e", state: "closed", filled_size: "1", average_fill_price: "100" })
+        .mockResolvedValueOnce({ id: "sl" })
+        .mockRejectedValueOnce(new Error("tp failed")),
+    };
+    const mockPositions = {
+      verifyProtectiveOrders: vi.fn(),
+      recordOpenExposure: vi.fn(),
+      emergencyClose: vi.fn().mockResolvedValue({ success: true, remaining: 0 }),
+      cancelResidualOrders: vi.fn().mockResolvedValue({ cancelled: 1, remaining: 1, error: "CANCEL_FAILED" }),
+    };
+    const result = await new ExecutionEngine(mockClient as any, mockPositions as any).executeShort(plan);
+    expect(mockPositions.cancelResidualOrders).toHaveBeenCalledWith(1);
+    expect(result.unresolvedOrders).toBe(true);
+    expect(result.exposure).toBe(true);
+    expect(result.error).toBe("UNRESOLVED_ORDERS");
+  });
+
+  it("reports flat only after leftover protective orders are confirmed gone", async () => {
+    const mockClient = {
+      setLeverage: vi.fn().mockResolvedValue({}),
+      placeOrder: vi.fn()
+        .mockResolvedValueOnce({ id: "e", state: "closed", filled_size: "1", average_fill_price: "100" })
+        .mockResolvedValueOnce({ id: "sl" })
+        .mockRejectedValueOnce(new Error("tp failed")),
+    };
+    const mockPositions = {
+      verifyProtectiveOrders: vi.fn(),
+      recordOpenExposure: vi.fn(),
+      emergencyClose: vi.fn().mockResolvedValue({ success: true, remaining: 0 }),
+      cancelResidualOrders: vi.fn().mockResolvedValue({ cancelled: 1, remaining: 0 }),
+    };
+    const result = await new ExecutionEngine(mockClient as any, mockPositions as any).executeShort(plan);
+    expect(result.exposure).toBe(false);
+    expect(result.unresolvedOrders).toBe(false);
   });
 });
 
@@ -160,6 +203,33 @@ describe("exchange rejection", () => {
     expect(result.success).toBe(false);
     expect(result.filledQuantity).toBeUndefined();
     expect(result.status).toBe(500);
+  });
+});
+
+describe("residual protective orders", () => {
+  it("cancels leftover stop-loss and confirms with a fresh open-orders query", async () => {
+    const mockDelta = {
+      getOpenOrders: vi.fn()
+        .mockResolvedValueOnce([{ id: 9, product_id: 5, stop_order_type: "stop_loss_order" }])
+        .mockResolvedValueOnce([]),
+      cancelOrder: vi.fn().mockResolvedValue({}),
+    };
+    const pm = new PositionManager(mockDelta as any, { db: { prepare: vi.fn().mockReturnValue({ run: vi.fn() }) } } as any);
+    const result = await pm.cancelResidualOrders(5);
+    expect(mockDelta.cancelOrder).toHaveBeenCalledWith(9);
+    expect(mockDelta.getOpenOrders).toHaveBeenCalledTimes(2);
+    expect(result.remaining).toBe(0);
+  });
+
+  it("keeps remaining count when cancellation fails", async () => {
+    const mockDelta = {
+      getOpenOrders: vi.fn().mockResolvedValue([{ id: 9, product_id: 5, stop_order_type: "stop_loss_order" }]),
+      cancelOrder: vi.fn().mockRejectedValue(new Error("cancel failed")),
+    };
+    const pm = new PositionManager(mockDelta as any, { db: { prepare: vi.fn() } } as any);
+    const result = await pm.cancelResidualOrders(5);
+    expect(result.remaining).toBe(-1);
+    expect(result.error).toBe("cancel failed");
   });
 });
 
