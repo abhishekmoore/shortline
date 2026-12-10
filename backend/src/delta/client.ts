@@ -126,9 +126,21 @@ export class DeltaClient {
   }
 
   async getOpenOrders(productId?: number): Promise<any[]> {
-    const query: Record<string, string | number> = { state: "open" };
-    if (productId) query.product_id = productId;
-    return this.request("GET", "/v2/orders", undefined, query);
+    const states = ["open", "pending"];
+    const all: any[] = [];
+    for (const state of states) {
+      const query: Record<string, string | number> = { state };
+      if (productId) query.product_id = productId;
+      const batch = await this.request<any[]>("GET", "/v2/orders", undefined, query);
+      if (Array.isArray(batch)) all.push(...batch);
+    }
+    const seen = new Set<string>();
+    return all.filter((order) => {
+      const id = String(order?.id ?? "");
+      if (!id || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
   }
 
   async placeOrder(order: {
@@ -140,6 +152,7 @@ export class DeltaClient {
     reduce_only?: "true" | "false";
     stop_order_type?: "stop_loss_order" | "take_profit_order";
     stop_price?: string;
+    stop_trigger_method?: "mark_price" | "last_traded_price" | "spot_price";
     client_order_id?: string;
     time_in_force?: "gtc" | "ioc";
   }): Promise<any> {
@@ -150,6 +163,7 @@ export class DeltaClient {
       orderType: order.order_type,
       limitPrice: order.limit_price,
       stopPrice: order.stop_price,
+      stopTrigger: order.stop_trigger_method,
       reduceOnly: order.reduce_only,
       clientOrderId: order.client_order_id,
     }, "Submitting Delta order");

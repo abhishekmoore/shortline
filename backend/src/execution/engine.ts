@@ -71,11 +71,22 @@ export class ExecutionEngine {
 
       fillPrice = parseFloat(entryOrder.average_fill_price || plan.entryPrice);
       const partial = filledQty < plan.quantity;
+      const protectedSize = Math.floor(filledQty);
+      if (protectedSize <= 0) {
+        return this.handleProtectionFailure(plan, filledQty, fillPrice, partial, "INVALID_PROTECTION_SIZE", null, correlationId);
+      }
 
       try {
         await this.client.placeOrder({
-          product_id: plan.productId, size: filledQty, side: "buy", order_type: "market_order",
-          reduce_only: "true", stop_order_type: "stop_loss_order", stop_price: plan.stopLoss.toString(),
+          product_id: plan.productId,
+          size: protectedSize,
+          side: "buy",
+          order_type: "market_order",
+          reduce_only: "true",
+          stop_order_type: "stop_loss_order",
+          stop_price: String(plan.stopLoss),
+          stop_trigger_method: "mark_price",
+          time_in_force: "gtc",
           client_order_id: `${plan.clientOrderId}-sl`,
         });
       } catch (err) {
@@ -84,15 +95,23 @@ export class ExecutionEngine {
 
       try {
         await this.client.placeOrder({
-          product_id: plan.productId, size: filledQty, side: "buy", order_type: "limit_order",
-          limit_price: plan.takeProfit.toString(), reduce_only: "true", stop_order_type: "take_profit_order",
-          stop_price: plan.takeProfit.toString(), client_order_id: `${plan.clientOrderId}-tp`,
+          product_id: plan.productId,
+          size: protectedSize,
+          side: "buy",
+          order_type: "limit_order",
+          limit_price: String(plan.takeProfit),
+          reduce_only: "true",
+          stop_order_type: "take_profit_order",
+          stop_price: String(plan.takeProfit),
+          stop_trigger_method: "mark_price",
+          time_in_force: "gtc",
+          client_order_id: `${plan.clientOrderId}-tp`,
         });
       } catch (err) {
         return this.handleProtectionFailure(plan, filledQty, fillPrice, partial, "TAKE_PROFIT_REJECTED", err, correlationId);
       }
 
-      const protection = await this.positions.verifyProtectiveOrders(plan.productId, filledQty);
+      const protection = await this.positions.verifyProtectiveOrders(plan.productId, protectedSize);
       if (!protection.verified || !protection.slPresent || !protection.tpPresent) {
         return this.handleProtectionFailure(plan, filledQty, fillPrice, partial, "PROTECTION_UNVERIFIED", protection, correlationId);
       }
