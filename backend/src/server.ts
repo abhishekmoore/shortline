@@ -62,7 +62,11 @@ app.get("/admin/status", requireAuth, (_req, res) => {
 
 app.get("/admin/candles/:symbol", requireAuth, async (req, res) => {
   try {
-    const candles = await delta.getCandles(req.params.symbol, "15m");
+    const symbol = req.params.symbol;
+    if (typeof symbol !== "string" || symbol.length === 0) {
+      return res.status(400).json({ error: "invalid_symbol" });
+    }
+    const candles = await delta.getCandles(symbol, "15m");
     res.json(Array.isArray(candles) ? candles.slice(-120) : []);
   } catch (e: any) {
     res.status(500).json({ error: e.message });
