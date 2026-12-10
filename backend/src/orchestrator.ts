@@ -81,11 +81,19 @@ export class Orchestrator {
         recordActivity({ severity: "error", component: "orchestrator", message: "START blocked — reconciliation failed", details: { recon } });
         return { ok: false, state: this.state, error: "reconciliation_failed" };
       }
+      const lock = await this.positions.reconcileLock("startup_exchange_flat");
+      if (lock.action === "blocked") {
+        this.entriesEnabled = false;
+        this.exposureUncertain = true;
+        this.lastError = lock.reason;
+      } else if (lock.action === "held") {
+        this.entriesEnabled = false;
+      }
       recordActivity({
         severity: "info",
         component: "orchestrator",
         message: this.entriesEnabled ? "reconciliation flat — entries enabled" : "reconciliation found exposure — entries disabled",
-        details: { openPositions: recon.openPositions, unresolvedOrders: recon.unresolvedOrders },
+        details: { openPositions: recon.openPositions, unresolvedOrders: recon.unresolvedOrders, lock },
       });
       this.state = "RUNNING";
       if (!this.loopPromise) this.loopPromise = this.loop();
@@ -250,6 +258,14 @@ export class Orchestrator {
           });
         }
 
+        if (this.state === "RUNNING" && this.db.isPositionLockHeld()) {
+          const lock = await this.positions.reconcileLock("cycle_exchange_flat");
+          if (lock.action === "blocked" || lock.action === "held") {
+            this.entriesEnabled = false;
+            this.exposureUncertain = lock.action === "blocked";
+          }
+        }
+
         if (this.state === "RUNNING" && this.entriesEnabled && !this.exposureUncertain && this.openPositionCount < config.MAX_OPEN_POSITIONS) {
           for (const cand of this.lastCandidates.slice(0, 3)) {
             const tech = await this.technical.run(cand) as any;
@@ -405,6 +421,7 @@ export class Orchestrator {
       candidateCount: this.lastCandidates.length,
       topCandidate: this.lastCandidates[0] ?? null,
       candidates: this.lastTrail,
+      lock: this.db.getPositionLock(),
       scannerProgress: this.scanner.symbolProgress,
       protection: this.protectionStatus,
     };

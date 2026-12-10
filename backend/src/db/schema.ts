@@ -108,7 +108,22 @@ export class DatabaseManager {
     return result.changes === 1;
   }
 
-  releasePositionLock(): void {
+  isPositionLockHeld(): boolean {
+    const row = this.db.prepare(`SELECT locked FROM position_lock WHERE id = 1`).get() as { locked: number } | undefined;
+    return !!row && row.locked === 1;
+  }
+
+  getPositionLock(): { locked: boolean; holder: string | null; acquiredAt: string | null } {
+    const row = this.db.prepare(`SELECT locked, holder, acquired_at FROM position_lock WHERE id = 1`).get() as any;
+    return { locked: row?.locked === 1, holder: row?.holder ?? null, acquiredAt: row?.acquired_at ?? null };
+  }
+
+  releasePositionLock(reason = "released"): void {
     this.db.prepare(`UPDATE position_lock SET locked = 0, holder = NULL WHERE id = 1`).run();
+    this.db.prepare(`INSERT INTO audit_log (event_id, component, severity, message, data) VALUES (?, 'position-lock', 'info', ?, ?)`).run(
+      `lock-${Date.now()}`,
+      `lock released: ${reason}`,
+      JSON.stringify({ reason, at: new Date().toISOString() })
+    );
   }
 }

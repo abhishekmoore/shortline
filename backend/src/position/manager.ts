@@ -164,6 +164,23 @@ export class PositionManager {
     }
   }
 
+  async reconcileLock(reason: string): Promise<{ action: "released" | "held" | "blocked"; reason: string }> {
+    if (!this.db.isPositionLockHeld()) return { action: "released", reason: "lock_not_held" };
+    try {
+      const positions = await this.delta.getPositions();
+      const orders = await this.delta.getOpenOrders();
+      const open = positions.filter((p: any) => Math.abs(parseFloat(p.size || p.quantity || "0")) > 0);
+      if (open.length > 0 || orders.length > 0) {
+        return { action: "held", reason: open.length > 0 ? "exchange_position_open" : "exchange_order_open" };
+      }
+      this.db.db.prepare(`UPDATE positions SET status = 'closed', closed_at = CURRENT_TIMESTAMP WHERE status = 'open'`).run();
+      this.db.releasePositionLock(reason);
+      return { action: "released", reason };
+    } catch (err: any) {
+      return { action: "blocked", reason: err?.message || "EXCHANGE_UNAVAILABLE" };
+    }
+  }
+
   hasUnresolvedExposure(): boolean {
     try {
       const open = this.db.db.prepare(`SELECT COUNT(*) as c FROM positions WHERE status = 'open'`).get() as { c: number };
