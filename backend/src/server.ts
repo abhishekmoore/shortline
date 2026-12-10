@@ -9,6 +9,7 @@ import { DeltaClient } from "./delta/client.js";
 import { selectFuturesWallet } from "./delta/wallet.js";
 import { PositionManager } from "./position/manager.js";
 import { DatabaseManager } from "./db/schema.js";
+import { getActivity } from "./activity.js";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -49,18 +50,28 @@ app.post("/admin/logout", (req, res) => {
   res.json({ ok: true });
 });
 
-app.post("/admin/start", requireAuth, (_req, res) => {
-  orchestrator.start();
-  res.json({ ok: true });
+app.post("/admin/start", requireAuth, async (_req, res) => {
+  const result = await orchestrator.start();
+  res.status(result.ok ? 200 : 409).json(result);
 });
 
-app.post("/admin/stop", requireAuth, (_req, res) => {
-  orchestrator.stop();
-  res.json({ ok: true });
+app.post("/admin/pause", requireAuth, async (_req, res) => {
+  const result = await orchestrator.pause();
+  res.status(result.ok ? 200 : 409).json(result);
+});
+
+app.post("/admin/stop", requireAuth, async (_req, res) => {
+  const result = await orchestrator.stop();
+  res.json(result);
 });
 
 app.get("/admin/status", requireAuth, (_req, res) => {
   res.json(orchestrator.getStatus());
+});
+
+app.get("/admin/activity", requireAuth, (req, res) => {
+  const limit = Math.min(100, parseInt(String(req.query.limit || "50"), 10) || 50);
+  res.json({ events: getActivity(limit) });
 });
 
 app.get("/admin/candles/:symbol", requireAuth, async (req, res) => {

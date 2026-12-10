@@ -11,6 +11,7 @@ export default function App() {
   const [password, setPassword] = useState("");
   const [status, setStatus] = useState<any>(null);
   const [account, setAccount] = useState<any>(null);
+  const [activity, setActivity] = useState<any[]>([]);
   const [candles, setCandles] = useState<any[]>([]);
   const [message, setMessage] = useState("");
   const [symbol, setSymbol] = useState("SOLUSD");
@@ -27,9 +28,12 @@ export default function App() {
     setMessage(res.ok ? "Authenticated" : "Login failed");
   }
 
-  async function action(path: string) {
+  async function control(path: string, confirmText?: string) {
+    if (confirmText && !window.confirm(confirmText)) return;
     const res = await fetch(path, { method: "POST", credentials: "include" });
-    setMessage(JSON.stringify(await res.json()));
+    const body = await res.json().catch(() => ({}));
+    setMessage(body.error || body.state || JSON.stringify(body));
+    refreshStatus();
   }
 
   async function refreshStatus() {
@@ -41,7 +45,14 @@ export default function App() {
     const res = await fetch("/admin/account", { credentials: "include" });
     const body = await res.json().catch(() => null);
     setAccount(body);
-    if (!res.ok) setMessage(body?.error || "Account refresh failed");
+  }
+
+  async function refreshActivity() {
+    const res = await fetch("/admin/activity?limit=40", { credentials: "include" });
+    if (res.ok) {
+      const body = await res.json();
+      setActivity(body.events || []);
+    }
   }
 
   async function loadCandles() {
@@ -61,10 +72,15 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (loggedIn) {
+    if (!loggedIn) return;
+    refreshStatus();
+    refreshAccount();
+    refreshActivity();
+    const timer = setInterval(() => {
       refreshStatus();
-      refreshAccount();
-    }
+      refreshActivity();
+    }, 2000);
+    return () => clearInterval(timer);
   }, [loggedIn]);
 
   if (!loggedIn) {
@@ -81,18 +97,23 @@ export default function App() {
     );
   }
 
+  const state = status?.state || "STOPPED";
+  const exposure = (status?.openPositionCount || 0) > 0 || status?.exposureUncertain;
+  const canStart = state === "STOPPED" || state === "PAUSED";
+  const canPause = state === "RUNNING";
+  const canStop = state !== "STOPPED";
   const lastClose = candles.length ? candles[candles.length - 1]?.close : null;
-  const accountOk = account?.connected && account?.source === "usd" && account?.availableBalance !== null;
 
   return (
     <div style={{ fontFamily: "system-ui", padding: 24, background: "#0f172a", color: "#e2e8f0", minHeight: "100vh" }}>
       <h1>SHORTLINE</h1>
       <p style={{ opacity: 0.7 }}>LIVE-ONLY · SHORT · Isolated · Max 1 · 2% margin · 3x</p>
+      <p>Operating state: <strong>{state}</strong>{status?.lastError ? ` — ${status.lastError}` : ""}</p>
 
       <div style={{ display: "flex", gap: 12, margin: "16px 0", flexWrap: "wrap" }}>
-        <button onClick={() => action("/admin/start")}>START</button>
-        <button onClick={() => action("/admin/stop")}>STOP</button>
-        <button onClick={refreshStatus}>Status</button>
+        <button disabled={!canStart} onClick={() => control("/admin/start")}>START</button>
+        <button disabled={!canPause} onClick={() => control("/admin/pause")}>PAUSE</button>
+        <button disabled={!canStop} onClick={() => control("/admin/stop", exposure ? "Exposure may exist. STOP disables new entries but continues managing the position. Continue?" : undefined)}>STOP</button>
         <button onClick={refreshAccount}>Wallet</button>
         <button onClick={emergencyClose} style={{ background: "#7f1d1d" }}>EMERGENCY CLOSE</button>
       </div>
@@ -103,22 +124,19 @@ export default function App() {
           <h2>Account</h2>
           <div style={{ background: "#1e293b", padding: 12, borderRadius: 8, fontSize: 14 }}>
             <p>Exchange: {account?.connected ? "connected" : "unavailable"}</p>
-            <p>Asset: {account?.asset || "USD"}</p>
-            <p>USD balance: {money(account?.balance)}</p>
-            <p>Available: {money(account?.availableBalance)}</p>
+            <p>Available USD: {money(account?.availableBalance)}</p>
+            <p>Balance: {money(account?.balance)}</p>
             <p>Blocked margin: {money(account?.blockedMargin)}</p>
-            <p>Order margin: {money(account?.orderMargin)}</p>
-            <p>Position margin: {money(account?.positionMargin)}</p>
             <p>Last refresh: {account?.refreshedAt || "not loaded"}</p>
-            {account?.error && <p style={{ color: "#fca5a5" }}>Error: {account.error}</p>}
+            {account?.error && <p style={{ color: "#fca5a5" }}>{account.error}</p>}
           </div>
         </section>
         <section>
           <h2>Position</h2>
-          <p>{status?.openPositionCount > 0 ? `${status.openPositionCount} open` : "NO OPEN POSITION"}</p>
-          <p>Trading enabled: {status?.tradingEnabled ? "YES" : "NO"}</p>
-          <p>Account sync: {accountOk ? "OK" : account?.error ? "ERROR" : "not loaded"}</p>
-          <p>Available for sizing: {money(account?.availableBalance)}</p>
+          <p>{exposure ? "EXPOSURE OR UNCERTAIN" : "NO OPEN POSITION"}</p>
+          <p>Open positions: {status?.openPositionCount ?? "—"}</p>
+          <p>Entries enabled: {status?.entriesEnabled ? "YES" : "NO"}</p>
+          <p>Exposure uncertain: {status?.exposureUncertain ? "YES" : "NO"}</p>
         </section>
       </div>
 
@@ -127,9 +145,10 @@ export default function App() {
         <ul>
           {(status?.agents || []).map((a: any) => (
             <li key={a.name}>
-              {a.name}: {a.status}
+              {a.name}: {a.status} — {a.activity}
+              {a.symbol ? ` (${a.symbol})` : ""}
               {a.lastError ? ` — error: ${a.lastError}` : ""}
-              {a.lastRun ? ` — last run ${a.lastRun}` : ""}
+              {typeof a.evaluations === "number" ? ` — evals ${a.evaluations}` : ""}
             </li>
           ))}
         </ul>
@@ -138,17 +157,20 @@ export default function App() {
       <section style={{ marginTop: 24 }}>
         <h2>Execution pipeline</h2>
         <ul>
-          {(status?.pipeline || [{ name: "TradePlanner", role: "execution-pipeline", status: "ready" }]).map((p: any) => (
-            <li key={p.name}>{p.name}: {p.role} · {p.status}{p.note ? ` — ${p.note}` : ""}</li>
+          {(status?.pipeline || []).map((p: any) => (
+            <li key={p.name}>{p.name}: {p.role} · {p.status} — {p.activity}</li>
           ))}
         </ul>
       </section>
 
       <section style={{ marginTop: 24 }}>
-        <h2>Top Candidate</h2>
-        <pre style={{ background: "#1e293b", padding: 12, borderRadius: 8, fontSize: 13 }}>
-          {status?.topCandidate ? JSON.stringify(status.topCandidate, null, 2) : "None"}
-        </pre>
+        <h2>Activity</h2>
+        <div style={{ background: "#1e293b", padding: 12, borderRadius: 8, maxHeight: 280, overflow: "auto", fontSize: 13 }}>
+          {activity.length === 0 && <p>No events yet</p>}
+          {activity.map((e) => (
+            <p key={e.id}>{e.ts} · {e.component}{e.symbol ? ` · ${e.symbol}` : ""} · {e.message}</p>
+          ))}
+        </div>
       </section>
 
       <section style={{ marginTop: 24 }}>
@@ -157,16 +179,8 @@ export default function App() {
           <input value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} style={{ padding: 6 }} />
           <button onClick={loadCandles}>Load 15m candles</button>
         </div>
-        <div style={{ background: "#1e293b", padding: 12, borderRadius: 8, minHeight: 200 }}>
-          {candles.length === 0 ? (
-            <p>No data loaded</p>
-          ) : (
-            <div>
-              <p>Last close: {lastClose}</p>
-              <p>Candles loaded: {candles.length}</p>
-              <p style={{ fontSize: 12, opacity: 0.6 }}>Entry / SL / TP lines will overlay once a position is active.</p>
-            </div>
-          )}
+        <div style={{ background: "#1e293b", padding: 12, borderRadius: 8, minHeight: 120 }}>
+          {candles.length === 0 ? <p>No data loaded</p> : <p>Last close: {lastClose} · {candles.length} candles</p>}
         </div>
       </section>
     </div>

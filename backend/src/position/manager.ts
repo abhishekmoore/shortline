@@ -7,12 +7,8 @@ export class PositionManager {
   constructor(private delta: DeltaClient, private db: DatabaseManager) {}
 
   async getOpenPositionCount(): Promise<number> {
-    try {
-      const positions = await this.delta.getPositions();
-      return positions.filter((p: any) => Math.abs(parseFloat(p.size || p.quantity || "0")) > 0).length;
-    } catch {
-      return 0;
-    }
+    const positions = await this.delta.getPositions();
+    return positions.filter((p: any) => Math.abs(parseFloat(p.size || p.quantity || "0")) > 0).length;
   }
 
   async reconcile(): Promise<{ openPositions: number; unresolvedOrders: number; flat: boolean }> {

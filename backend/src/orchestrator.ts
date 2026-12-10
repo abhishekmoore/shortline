@@ -8,9 +8,11 @@ import { SentimentAgent, CapitalRotationAgent, TrapAuditorAgent, PerformanceAgen
 import { TradePlanner } from "./execution/planner.js";
 import { ExecutionEngine } from "./execution/engine.js";
 import { PositionManager } from "./position/manager.js";
-import { logger, logEvent } from "./logger.js";
+import { logger } from "./logger.js";
 import { config } from "./config.js";
-import crypto from "crypto";
+import { recordActivity } from "./activity.js";
+
+export type OperatingState = "STOPPED" | "STARTING" | "RUNNING" | "PAUSING" | "PAUSED" | "STOPPING";
 
 export class Orchestrator {
   private delta = new DeltaClient();
@@ -26,161 +28,234 @@ export class Orchestrator {
   private rotation = new CapitalRotationAgent();
   private trap = new TrapAuditorAgent();
   private performance = new PerformanceAgent();
-
   private agents = [this.sentiment, this.rotation, this.scanner, this.trap, this.technical, this.performance];
 
-  private running = false;
-  private tradingEnabled = false;
+  private state: OperatingState = "STOPPED";
+  private entriesEnabled = false;
+  private loopPromise: Promise<void> | null = null;
   private lastCandidates: any[] = [];
   private availableBalance = 0;
   private openPositionCount = 0;
+  private exposureUncertain = false;
+  private lastError: string | null = null;
+  private plannerStatus = { status: "IDLE", activity: "idle", lastResult: null as unknown };
 
-  async start() {
-    this.running = true;
-    logEvent({
-      eventId: crypto.randomUUID(),
-      severity: "info",
-      component: "orchestrator",
-      message: "START requested — reconciliation first",
-    });
+  async start(): Promise<{ ok: boolean; state: OperatingState; error?: string }> {
+    if (this.state === "STARTING" || this.state === "RUNNING") {
+      return { ok: false, state: this.state, error: "already_running" };
+    }
+    this.state = "STARTING";
+    this.entriesEnabled = false;
+    this.lastError = null;
+    recordActivity({ severity: "info", component: "orchestrator", message: "START requested — reconciling first" });
 
     const recon = await this.positions.reconcile();
-    this.openPositionCount = Math.max(0, recon.openPositions);
-
-    this.tradingEnabled = recon.flat && recon.openPositions >= 0;
-
-    try {
-      const balances = await this.delta.getWalletBalances();
-      const wallet = selectFuturesWallet(balances);
-      this.availableBalance = wallet.availableBalance ?? 0;
-    } catch (e) {
-      logger.warn(e, "Wallet refresh failed");
+    if (recon.openPositions < 0 || !recon.flat && recon.openPositions < 0) {
+      this.exposureUncertain = true;
     }
-
-    this.loop();
-  }
-
-  stop() {
-    this.tradingEnabled = false;
-    logEvent({
-      eventId: crypto.randomUUID(),
+    const failed = recon.openPositions < 0 || recon.unresolvedOrders < 0;
+    this.exposureUncertain = failed;
+    this.openPositionCount = Math.max(0, recon.openPositions);
+    this.entriesEnabled = !failed && recon.flat;
+    if (failed) {
+      this.lastError = "reconciliation_failed";
+      this.state = "STOPPED";
+      recordActivity({ severity: "error", component: "orchestrator", message: "START blocked — reconciliation failed", details: { recon } });
+      return { ok: false, state: this.state, error: "reconciliation_failed" };
+    }
+    recordActivity({
       severity: "info",
       component: "orchestrator",
-      message: "STOP — new entries disabled; position management continues",
+      message: this.entriesEnabled ? "reconciliation flat — entries enabled" : "reconciliation found exposure — entries disabled",
+      details: { openPositions: recon.openPositions, unresolvedOrders: recon.unresolvedOrders },
     });
+
+    this.state = "RUNNING";
+    if (!this.loopPromise) this.loopPromise = this.loop();
+    return { ok: true, state: this.state };
+  }
+
+  async pause(): Promise<{ ok: boolean; state: OperatingState }> {
+    if (this.state !== "RUNNING") return { ok: false, state: this.state };
+    this.state = "PAUSING";
+    this.entriesEnabled = false;
+    recordActivity({ severity: "info", component: "orchestrator", message: "PAUSE — new entries disabled; position management continues" });
+    this.state = "PAUSED";
+    return { ok: true, state: this.state };
+  }
+
+  async stop(): Promise<{ ok: boolean; state: OperatingState }> {
+    if (this.state === "STOPPED") return { ok: true, state: this.state };
+    this.state = "STOPPING";
+    this.entriesEnabled = false;
+    recordActivity({ severity: "info", component: "orchestrator", message: "STOP — scanning stopped; management continues while exposure exists" });
+    const exposure = await this.hasLiveExposure();
+    if (!exposure && !this.exposureUncertain) {
+      this.state = "STOPPED";
+      recordActivity({ severity: "info", component: "orchestrator", message: "STOPPED — flat and reconciled" });
+    }
+    return { ok: true, state: this.state };
+  }
+
+  private async hasLiveExposure(): Promise<boolean> {
+    try {
+      const recon = await this.positions.reconcile();
+      if (recon.openPositions < 0 || recon.unresolvedOrders < 0) {
+        this.exposureUncertain = true;
+        return true;
+      }
+      this.exposureUncertain = false;
+      this.openPositionCount = recon.openPositions;
+      return recon.openPositions > 0 || recon.unresolvedOrders > 0;
+    } catch {
+      this.exposureUncertain = true;
+      return true;
+    }
   }
 
   private async loop() {
-    while (this.running) {
+    while (this.state !== "STOPPED") {
       try {
-        this.openPositionCount = await this.positions.getOpenPositionCount();
+        if (this.state === "STOPPING") {
+          const exposure = await this.hasLiveExposure();
+          if (!exposure && !this.exposureUncertain) {
+            this.state = "STOPPED";
+            recordActivity({ severity: "info", component: "orchestrator", message: "STOPPED — flat and reconciled" });
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 5000));
+          continue;
+        }
+
+        if (this.state !== "RUNNING" && this.state !== "PAUSED") {
+          await new Promise((r) => setTimeout(r, 1000));
+          continue;
+        }
+
+        try {
+          const count = await this.positions.getOpenPositionCount();
+          this.openPositionCount = count;
+          this.exposureUncertain = false;
+        } catch {
+          this.exposureUncertain = true;
+          this.entriesEnabled = false;
+          recordActivity({ severity: "error", component: "orchestrator", message: "position query failed — entries blocked" });
+        }
 
         try {
           const balances = await this.delta.getWalletBalances();
           const wallet = selectFuturesWallet(balances);
           if (wallet.availableBalance !== null) this.availableBalance = wallet.availableBalance;
         } catch {
-          // keep last known balance; do not treat a failed refresh as zero
+          recordActivity({ severity: "warn", component: "orchestrator", message: "wallet refresh failed" });
         }
 
-        await Promise.all([
-          this.sentiment.execute().catch(() => {}),
-          this.rotation.execute().catch(() => {}),
-          this.performance.execute().catch(() => {}),
-        ]);
-
-        const scanned = await this.scanner.run().catch(() => []);
-        this.lastCandidates = Array.isArray(scanned) ? scanned : [];
-
-        if (this.openPositionCount >= config.MAX_OPEN_POSITIONS) {
-          await new Promise((r) => setTimeout(r, 10000));
-          continue;
-        }
-
-        for (const cand of this.lastCandidates.slice(0, 3)) {
-          const tech = await this.technical.run(cand);
-          if (tech.decision !== "SHORT") continue;
-
-          const trapResult = await this.trap.run(cand);
-          if (trapResult.veto) continue;
-
-          if (this.availableBalance <= 0) continue;
-
-          const product = await this.delta.getProductBySymbol(cand.symbol).catch(() => null);
-          const plan = await this.planner.plan(
-            cand.symbol,
-            cand.productId,
-            cand.lastClose,
-            cand.atr,
-            this.availableBalance,
-            product
-          );
-          if (!plan) continue;
-
-          const decision = this.risk.approve({
-            symbol: plan.symbol,
-            productId: plan.productId,
-            side: "SHORT",
-            leverage: plan.leverage,
-            allocatedMargin: plan.allocatedMargin,
-            availableBalance: this.availableBalance,
-            openPositionCount: this.openPositionCount,
-            hasValidSL: true,
-            hasValidTP: true,
-            spreadBps: 20,
-            volume24h: 50000,
-            dataFresh: true,
-            productValid: true,
+        if (this.state === "RUNNING") {
+          await Promise.all([
+            this.sentiment.execute().catch(() => {}),
+            this.rotation.execute().catch(() => {}),
+            this.performance.execute().catch(() => {}),
+          ]);
+          const scanned = await this.scanner.run().catch(() => []);
+          this.lastCandidates = Array.isArray(scanned) ? scanned : [];
+          recordActivity({
+            severity: "info",
+            component: "MarketScanner",
+            message: "candidate ranking",
+            details: { count: this.lastCandidates.length, top: this.lastCandidates[0]?.symbol ?? null },
           });
+        }
 
-          if (decision.approved && this.tradingEnabled) {
-            if (!this.db.tryAcquirePositionLock("orchestrator")) {
-              logger.warn({ symbol: plan.symbol }, "Position lock held — skipping entry");
+        if (this.state === "RUNNING" && this.entriesEnabled && !this.exposureUncertain && this.openPositionCount < config.MAX_OPEN_POSITIONS) {
+          for (const cand of this.lastCandidates.slice(0, 3)) {
+            const tech = await this.technical.run(cand) as any;
+            recordActivity({ severity: "info", component: "TechnicalShort", symbol: cand.symbol, message: tech.decision, details: tech });
+            if (tech.decision !== "SHORT") continue;
+            const trapResult = await this.trap.run(cand) as any;
+            if (trapResult.veto) {
+              recordActivity({ severity: "warn", component: "TrapAuditor", symbol: cand.symbol, message: "VETO", details: trapResult });
               continue;
             }
-            try {
-              const result = await this.execution.executeShort(plan);
-              if (result.success) {
-                logger.info({ result }, "Trade executed and protected");
-                this.openPositionCount = await this.positions.getOpenPositionCount();
-              } else {
-                logger.warn({ result }, "Execution did not complete successfully");
-              }
-            } finally {
-              const exposure = this.positions.hasUnresolvedExposure();
-              const liveCount = await this.positions.getOpenPositionCount();
-              if (!exposure && liveCount === 0) {
-                this.db.releasePositionLock();
+            if (this.availableBalance <= 0) continue;
+
+            this.plannerStatus = { status: "RUNNING", activity: `planning ${cand.symbol}`, lastResult: null };
+            const product = await this.delta.getProductBySymbol(cand.symbol).catch(() => null);
+            const plan = await this.planner.plan(cand.symbol, cand.productId, cand.lastClose, cand.atr, this.availableBalance, product);
+            if (!plan) {
+              this.plannerStatus = { status: "COMPLETED", activity: "no plan", lastResult: null };
+              continue;
+            }
+            this.plannerStatus = { status: "COMPLETED", activity: "plan created", lastResult: { symbol: plan.symbol, quantity: plan.quantity, leverage: plan.leverage } };
+            recordActivity({ severity: "info", component: "TradePlanner", symbol: plan.symbol, message: "PLAN_CREATED", details: { quantity: plan.quantity, leverage: plan.leverage, stopLoss: plan.stopLoss, takeProfit: plan.takeProfit } });
+
+            const decision = this.risk.approve({
+              symbol: plan.symbol,
+              productId: plan.productId,
+              side: "SHORT",
+              leverage: plan.leverage,
+              allocatedMargin: plan.allocatedMargin,
+              availableBalance: this.availableBalance,
+              openPositionCount: this.openPositionCount,
+              hasValidSL: true,
+              hasValidTP: true,
+              spreadBps: 20,
+              volume24h: 50000,
+              dataFresh: true,
+              productValid: true,
+            });
+            recordActivity({
+              severity: decision.approved ? "info" : "warn",
+              component: "risk",
+              symbol: plan.symbol,
+              message: decision.approved ? "APPROVED" : "REJECTED",
+              details: { code: decision.code },
+            });
+
+            if (decision.approved && this.entriesEnabled && this.state === "RUNNING") {
+              if (!this.db.tryAcquirePositionLock("orchestrator")) continue;
+              try {
+                const result = await this.execution.executeShort(plan);
+                recordActivity({
+                  severity: result.success ? "info" : "warn",
+                  component: "execution",
+                  symbol: plan.symbol,
+                  message: result.success ? "POSITION_PROTECTED" : "ORDER_REJECTED",
+                  details: { success: result.success },
+                });
+              } finally {
+                const exposure = this.positions.hasUnresolvedExposure();
+                const liveCount = await this.positions.getOpenPositionCount();
+                if (!exposure && liveCount === 0) this.db.releasePositionLock();
               }
             }
           }
         }
 
-        await new Promise((r) => setTimeout(r, 10000));
+        await new Promise((r) => setTimeout(r, this.state === "PAUSED" ? 5000 : 10000));
       } catch (err) {
-        logger.error(err, "Orchestrator loop error");
+        this.lastError = err instanceof Error ? err.message : String(err);
+        recordActivity({ severity: "error", component: "orchestrator", message: this.lastError });
         await new Promise((r) => setTimeout(r, 5000));
       }
     }
+    this.loopPromise = null;
   }
 
   getStatus() {
     return {
-      running: this.running,
-      tradingEnabled: this.tradingEnabled,
+      state: this.state,
+      running: this.state === "RUNNING" || this.state === "PAUSED" || this.state === "STARTING",
+      tradingEnabled: this.entriesEnabled && this.state === "RUNNING",
+      entriesEnabled: this.entriesEnabled,
+      exposureUncertain: this.exposureUncertain,
       availableBalance: this.availableBalance,
       openPositionCount: this.openPositionCount,
-      agents: this.agents.map((a) => ({
-        name: a.name,
-        status: a.status,
-        lastRun: a.lastRun,
-        lastError: a.lastError,
-      })),
-      pipeline: [
-        { name: "TradePlanner", role: "execution-pipeline", status: "ready", note: "Plans size, SL and TP after risk approval. Not an autonomous scanner." },
-      ],
+      lastError: this.lastError,
+      agents: this.agents.map((a) => a.snapshot()),
+      pipeline: [{ name: "TradePlanner", role: "execution-pipeline", ...this.plannerStatus }],
       candidateCount: this.lastCandidates.length,
       topCandidate: this.lastCandidates[0] ?? null,
+      scannerProgress: this.scanner.symbolProgress,
     };
   }
 }

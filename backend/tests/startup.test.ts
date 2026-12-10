@@ -8,11 +8,12 @@ describe("startup safety", () => {
     expect(status.tradingEnabled).toBe(false);
     expect(status.running).toBe(false);
     expect(status.pipeline.some((p: any) => p.name === "TradePlanner")).toBe(true);
+    expect(status.state).toBe("STOPPED");
   });
 
   it("stop disables new entries without claiming the process is dead", () => {
     const orch = new Orchestrator();
     orch.stop();
-    expect(orch.getStatus().tradingEnabled).toBe(false);
+    expect(orch.getStatus().entriesEnabled).toBe(false);
   });
 });
