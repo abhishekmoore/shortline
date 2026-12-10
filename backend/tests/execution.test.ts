@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { ExecutionEngine } from "../src/execution/engine.js";
 import { PositionManager } from "../src/position/manager.js";
+import { DeltaApiError } from "../src/delta/client.js";
 
 describe("ExecutionEngine partial fills and protection", () => {
   it("sizes protective orders to actual filled quantity", async () => {
@@ -53,6 +54,38 @@ describe("ExecutionEngine partial fills and protection", () => {
     const result = await engine.executeShort(plan);
     expect(result.success).toBe(false);
     expect(result.error).toBe("PROTECTIVE_ORDERS_NOT_CONFIRMED");
+  });
+});
+
+describe("exchange rejection", () => {
+  const plan = { symbol: "AIOTUSD", productId: 44, side: "SHORT" as const, entryPrice: 1, stopLoss: 1.1, takeProfit: 0.9, quantity: 2, leverage: 3, allocatedMargin: 5, notional: 15, estimatedRisk: 1, clientOrderId: "rej" };
+
+  it("returns the Delta status, code and message and does not retry", async () => {
+    const err = new DeltaApiError(400, { success: false, error: "InsufficientMargin", message: "not enough margin" });
+    const mockClient = {
+      setLeverage: vi.fn().mockResolvedValue({}),
+      placeOrder: vi.fn().mockRejectedValue(err),
+    };
+    const engine = new ExecutionEngine(mockClient as any, { verifyProtectiveOrders: vi.fn() } as any);
+    const result = await engine.executeShort(plan);
+    expect(result.success).toBe(false);
+    expect(result.status).toBe(400);
+    expect(result.code).toBe("InsufficientMargin");
+    expect(result.message).toBe("not enough margin");
+    expect(mockClient.placeOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles a malformed rejection body without treating it as a fill", async () => {
+    const err = new DeltaApiError(500, { unexpected: true });
+    const mockClient = {
+      setLeverage: vi.fn().mockResolvedValue({}),
+      placeOrder: vi.fn().mockRejectedValue(err),
+    };
+    const engine = new ExecutionEngine(mockClient as any, {} as any);
+    const result = await engine.executeShort(plan);
+    expect(result.success).toBe(false);
+    expect(result.filledQuantity).toBeUndefined();
+    expect(result.status).toBe(500);
   });
 });
 

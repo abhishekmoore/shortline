@@ -338,7 +338,16 @@ export class Orchestrator {
                   component: "execution",
                   symbol: plan.symbol,
                   message: result.success ? "POSITION_PROTECTED" : "ORDER_REJECTED",
-                  details: { success: result.success },
+                  details: {
+                    success: result.success,
+                    error: result.error,
+                    status: result.status,
+                    code: result.code,
+                    message: result.message,
+                    productId: plan.productId,
+                    quantity: plan.quantity,
+                    leverage: plan.leverage,
+                  },
                 });
               } finally {
                 const exposure = this.positions.hasUnresolvedExposure();

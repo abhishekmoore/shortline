@@ -1,4 +1,4 @@
-import { DeltaClient } from "../delta/client.js";
+import { DeltaClient, DeltaApiError } from "../delta/client.js";
 import { TradePlan } from "./planner.js";
 import { PositionManager } from "../position/manager.js";
 import { logger, logEvent } from "../logger.js";
@@ -10,6 +10,9 @@ export interface ExecutionResult {
   fillPrice?: number;
   filledQuantity?: number;
   error?: string;
+  status?: number;
+  code?: string | null;
+  message?: string | null;
   protected?: boolean;
   partial?: boolean;
 }
@@ -30,7 +33,18 @@ export class ExecutionEngine {
       message: "Attempting SHORT entry",
       symbol: plan.symbol,
       correlationId,
-      data: { requestedQty: plan.quantity, leverage: plan.leverage, clientOrderId: plan.clientOrderId },
+      data: {
+        productId: plan.productId,
+        symbol: plan.symbol,
+        side: "sell",
+        quantity: plan.quantity,
+        orderType: "market_order",
+        marginMode: "ISOLATED",
+        leverage: plan.leverage,
+        stopLoss: plan.stopLoss,
+        takeProfit: plan.takeProfit,
+        clientOrderId: plan.clientOrderId,
+      },
     });
 
     try {
@@ -112,8 +126,11 @@ export class ExecutionEngine {
         partial,
       };
     } catch (err: any) {
-      logger.error({ err, symbol: plan.symbol }, "Execution failed");
-      return { success: false, error: err.message || "EXECUTION_FAILED" };
+      const status = err instanceof DeltaApiError ? err.status : undefined;
+      const code = err instanceof DeltaApiError ? err.code : null;
+      const message = err instanceof DeltaApiError ? err.deltaMessage : err?.message;
+      logger.error({ symbol: plan.symbol, status, code, message }, "Execution failed");
+      return { success: false, error: code || message || "EXECUTION_FAILED", status, code, message };
     }
   }
 }

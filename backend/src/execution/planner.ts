@@ -37,10 +37,11 @@ export class TradePlanner {
 
     let quantity = notional / entryPrice;
 
-    const precision = product?.quantity_precision ?? 3;
-    const minSize = parseFloat(product?.minimum_order_size || "0.001");
+    const precision = product?.quantity_precision ?? 0;
+    const minSize = parseFloat(product?.minimum_order_size || "1");
     const factor = Math.pow(10, precision);
     quantity = Math.floor(quantity * factor) / factor;
+    if (precision === 0) quantity = Math.floor(quantity);
 
     if (quantity < minSize) {
       logger.warn({ symbol, quantity, minSize }, "Calculated quantity below minimum");

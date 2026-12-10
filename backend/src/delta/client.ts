@@ -22,6 +22,25 @@ export interface DeltaProduct {
   expiry_time?: string;
 }
 
+export class DeltaApiError extends Error {
+  status: number;
+  code: string | null;
+  deltaMessage: string | null;
+  body: unknown;
+
+  constructor(status: number, body: any) {
+    const error = body?.error;
+    const code = typeof error === "string" ? error : error?.code || body?.code || null;
+    const message = body?.message || error?.message || (typeof error === "string" ? error : null);
+    super(message || code || `Delta API error (${status})`);
+    this.name = "DeltaApiError";
+    this.status = status;
+    this.code = code;
+    this.deltaMessage = message;
+    this.body = body;
+  }
+}
+
 export class DeltaClient {
   private baseUrl = config.DELTA_API_BASE_URL.replace(/\/$/, "");
 
@@ -50,8 +69,9 @@ export class DeltaClient {
     const json = await res.json().catch(() => ({}));
 
     if (!res.ok || json.success === false) {
-      logger.error({ path, status: res.status, response: json }, "Delta API error");
-      throw new Error(`Delta API error: ${JSON.stringify(json.error || json.message || json)}`);
+      const err = new DeltaApiError(res.status, json);
+      logger.error({ path, status: err.status, code: err.code, message: err.deltaMessage, body: json }, "Delta API error");
+      throw err;
     }
     return (json.result ?? json) as T;
   }
@@ -121,6 +141,16 @@ export class DeltaClient {
     client_order_id?: string;
     time_in_force?: "gtc" | "ioc";
   }): Promise<any> {
+    logger.info({
+      productId: order.product_id,
+      side: order.side,
+      quantity: order.size,
+      orderType: order.order_type,
+      limitPrice: order.limit_price,
+      stopPrice: order.stop_price,
+      reduceOnly: order.reduce_only,
+      clientOrderId: order.client_order_id,
+    }, "Submitting Delta order");
     return this.request("POST", "/v2/orders", order);
   }
 
