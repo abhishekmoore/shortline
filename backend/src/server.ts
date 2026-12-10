@@ -10,6 +10,7 @@ import { PositionManager } from "./position/manager.js";
 import { DatabaseManager } from "./db/schema.js";
 
 const app = express();
+app.set("trust proxy", 1);
 app.use(express.json());
 app.use(cookieParser());
 app.use(rateLimit({ windowMs: 15 * 60 * 1000, max: 300 }));
@@ -36,7 +37,8 @@ app.post("/admin/login", async (req, res) => {
   if (!(await verifyPassword(password, hash))) return res.status(401).json({ error: "invalid_credentials" });
 
   const sid = createSession(username);
-  res.cookie("sid", sid, { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "strict", maxAge: 86400000 });
+  const secureCookie = req.secure || req.headers["x-forwarded-proto"] === "https";
+  res.cookie("sid", sid, { httpOnly: true, secure: secureCookie, sameSite: "strict", maxAge: 86400000 });
   res.json({ ok: true });
 });
 

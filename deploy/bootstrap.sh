@@ -72,3 +72,6 @@ systemctl daemon-reload
 echo "Bootstrap complete. Unit installed but not started."
 echo "/opt/shortline-new -> /opt/shortline-releases/current"
 echo "Create /opt/shortline-new/backend/.env privately before first start."
+if [[ -x /opt/shortline-new/deploy/setup-nginx.sh ]]; then
+  bash /opt/shortline-new/deploy/setup-nginx.sh || echo "Nginx setup skipped or failed; run deploy/setup-nginx.sh manually"
+fi
