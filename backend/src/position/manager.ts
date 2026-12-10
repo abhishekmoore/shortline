@@ -45,7 +45,7 @@ function finiteNumber(value: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function validatePositions(positions: unknown): { ok: true; open: number } | { ok: false; reason: string } {
+export function validatePositions(positions: unknown): { ok: true; open: number } | { ok: false; reason: string } {
   if (!Array.isArray(positions)) return { ok: false, reason: "INVALID_POSITIONS_RESPONSE" };
   let open = 0;
   for (const p of positions) {
@@ -57,7 +57,7 @@ function validatePositions(positions: unknown): { ok: true; open: number } | { o
   return { ok: true, open };
 }
 
-function validateOrders(orders: unknown): { ok: true; count: number } | { ok: false; reason: string } {
+export function validateOrders(orders: unknown): { ok: true; count: number } | { ok: false; reason: string } {
   if (!Array.isArray(orders)) return { ok: false, reason: "INVALID_ORDERS_RESPONSE" };
   for (const order of orders) {
     if (!order || typeof order !== "object" || (order as any).id == null) return { ok: false, reason: "INVALID_ORDER_OBJECT" };
@@ -82,6 +82,13 @@ export class PositionManager {
     return validated.open;
   }
 
+  async getOpenOrderCount(): Promise<number> {
+    const orders = await this.delta.getOpenOrders();
+    const validated = validateOrders(orders);
+    if (!validated.ok) throw new Error(validated.reason);
+    return validated.count;
+  }
+
   async reconcile(): Promise<{ openPositions: number; unresolvedOrders: number; flat: boolean }> {
     const correlationId = crypto.randomUUID();
     try {
@@ -102,19 +109,29 @@ export class PositionManager {
         data: { openPositions: pos.open, openOrders: ord.count },
       });
 
-      const openPositions = (positions as any[]).filter((p) => Math.abs(finiteNumber(p.size ?? p.quantity) || 0) > 0);
-      for (const p of openPositions) {
+      const openRows: { symbol: string; size: number; entry: number | null }[] = [];
+      for (const p of positions as any[]) {
+        const size = finiteNumber(p.size ?? p.quantity);
+        if (size === null) return { openPositions: -1, unresolvedOrders: -1, flat: false };
+        if (Math.abs(size) === 0) continue;
+        const symbol = p.product_symbol || p.symbol;
+        if (!symbol) return { openPositions: -1, unresolvedOrders: -1, flat: false };
+        openRows.push({ symbol, size: Math.abs(size), entry: finiteNumber(p.entry_price) });
+      }
+      for (const row of openRows) {
         this.db.db.prepare(`
           INSERT OR REPLACE INTO positions (symbol, side, quantity, entry_price, status)
           VALUES (?, 'SHORT', ?, ?, 'open')
-        `).run(p.product_symbol || p.symbol, Math.abs(finiteNumber(p.size ?? p.quantity) || 0), finiteNumber(p.entry_price) || 0);
+        `).run(row.symbol, row.size, row.entry);
       }
 
-      const openSymbols = new Set(openPositions.map((p: any) => p.product_symbol || p.symbol));
-      const dbOpen = this.db.db.prepare(`SELECT symbol FROM positions WHERE status = 'open'`).all() as { symbol: string }[];
-      for (const row of dbOpen) {
-        if (!openSymbols.has(row.symbol)) {
-          this.db.db.prepare(`UPDATE positions SET status = 'closed', closed_at = CURRENT_TIMESTAMP WHERE symbol = ? AND status = 'open'`).run(row.symbol);
+      const openSymbols = new Set(openRows.map((p) => p.symbol));
+      if (!this.db.isPositionLockHeld()) {
+        const dbOpen = this.db.db.prepare(`SELECT symbol FROM positions WHERE status = 'open'`).all() as { symbol: string }[];
+        for (const row of dbOpen) {
+          if (!openSymbols.has(row.symbol)) {
+            this.db.db.prepare(`UPDATE positions SET status = 'closed', closed_at = CURRENT_TIMESTAMP WHERE symbol = ? AND status = 'open'`).run(row.symbol);
+          }
         }
       }
 

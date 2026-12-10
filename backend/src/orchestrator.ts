@@ -7,7 +7,7 @@ import { TechnicalShortAgent } from "./agents/technical.js";
 import { SentimentAgent, CapitalRotationAgent, TrapAuditorAgent, PerformanceAgent } from "./agents/index.js";
 import { TradePlanner } from "./execution/planner.js";
 import { ExecutionEngine } from "./execution/engine.js";
-import { PositionManager } from "./position/manager.js";
+import { PositionManager, validatePositions } from "./position/manager.js";
 import { logger } from "./logger.js";
 import { config } from "./config.js";
 import { recordActivity } from "./activity.js";
@@ -59,6 +59,16 @@ export class Orchestrator {
   private executionInProgress = false;
   private protectionStatus: { verified: boolean; error?: string; checkedAt?: string } = { verified: false };
 
+  constructor(deps?: { delta: DeltaClient; db: DatabaseManager }) {
+    if (deps) {
+      this.delta = deps.delta;
+      this.db = deps.db;
+      this.positions = new PositionManager(this.delta, this.db);
+      this.planner = new TradePlanner(this.delta);
+      this.execution = new ExecutionEngine(this.delta, this.positions);
+    }
+  }
+
   async start(): Promise<{ ok: boolean; state: OperatingState; error?: string }> {
     if (this.transitionLock) return { ok: false, state: this.state, error: "transition_in_progress" };
     if (this.state === "STARTING" || this.state === "RUNNING" || this.state === "PAUSING" || this.state === "STOPPING") {
@@ -90,12 +100,12 @@ export class Orchestrator {
         this.lastError = lock.reason;
       } else if (lock.action === "held") {
         this.entriesEnabled = false;
-      } else if (exchangeFlat && !this.executionInProgress && (lock.reason === "lock_not_held" || lock.action === "released")) {
+      } else if (exchangeFlat && !this.executionInProgress && lock.reason === "lock_not_held") {
         this.entriesEnabled = true;
         this.exposureUncertain = false;
       } else {
         this.entriesEnabled = false;
-        this.exposureUncertain = true;
+        this.exposureUncertain = lock.action !== "released";
       }
       recordActivity({
         severity: "info",
@@ -145,11 +155,17 @@ export class Orchestrator {
   private async verifyOpenProtection() {
     try {
       const positions = await this.delta.getPositions();
-      const open = positions.filter((p: any) => Math.abs(parseFloat(p.size || "0")) > 0);
-      if (open.length === 0) {
+      const validated = validatePositions(positions);
+      if (!validated.ok) {
+        this.protectionStatus = { verified: false, error: validated.reason, checkedAt: new Date().toISOString() };
+        recordActivity({ severity: "error", component: "protection", message: "protection check blocked — invalid position data" });
+        return;
+      }
+      if (validated.open === 0) {
         this.protectionStatus = { verified: true, checkedAt: new Date().toISOString() };
         return;
       }
+      const open = (positions as any[]).filter((p) => Math.abs(Number(p.size ?? p.quantity)) > 0);
       for (const p of open) {
         const productId = p.product_id;
         if (!productId) {
@@ -392,16 +408,23 @@ export class Orchestrator {
                 });
                 break;
               } finally {
-                const exposure = this.positions.hasUnresolvedExposure();
-                let liveCount = -1;
-                try { liveCount = await this.positions.getOpenPositionCount(); } catch { liveCount = -1; }
-                const openOrders = await this.delta.getOpenOrders().catch(() => [{ unresolved: true }]);
-                if (!exposure && liveCount === 0 && openOrders.length === 0) this.db.releasePositionLock("execution_confirmed_flat");
-                else {
+                try {
+                  const exposure = this.positions.hasUnresolvedExposure();
+                  let liveCount = -1;
+                  let orderCount = -1;
+                  try { liveCount = await this.positions.getOpenPositionCount(); } catch { liveCount = -1; }
+                  try { orderCount = await this.positions.getOpenOrderCount(); } catch { orderCount = -1; }
+                  if (!exposure && liveCount === 0 && orderCount === 0) this.db.releasePositionLock("execution_confirmed_flat");
+                  else {
+                    this.entriesEnabled = false;
+                    this.exposureUncertain = true;
+                  }
+                } catch {
                   this.entriesEnabled = false;
                   this.exposureUncertain = true;
+                } finally {
+                  this.executionInProgress = false;
                 }
-                this.executionInProgress = false;
               }
             }
           }
