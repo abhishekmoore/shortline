@@ -3,6 +3,36 @@ import { DatabaseManager } from "../db/schema.js";
 import { logger, logEvent } from "../logger.js";
 import crypto from "crypto";
 
+function isReduceOnly(value: unknown): boolean {
+  return value === true || value === "true" || value === 1 || value === "1";
+}
+
+function isActive(order: any): boolean {
+  const state = String(order?.state || order?.status || "").toLowerCase();
+  return state === "" || state === "open" || state === "pending" || state === "untriggered";
+}
+
+export function evaluateProtection(position: any, orders: any[]): { stopLoss: any; takeProfit: any; verified: boolean; status: string } {
+  const productId = Number(position?.product_id);
+  const size = Math.abs(parseFloat(position?.size || position?.quantity || "0"));
+  if (!Number.isFinite(productId) || !Number.isFinite(size) || size <= 0) {
+    return { stopLoss: null, takeProfit: null, verified: false, status: "UNVERIFIED" };
+  }
+  const related = orders.filter((o) => Number(o.product_id) === productId);
+  const sl = related.find((o) => o.stop_order_type === "stop_loss_order" && isReduceOnly(o.reduce_only) && isActive(o));
+  const tp = related.find((o) => o.stop_order_type === "take_profit_order" && isReduceOnly(o.reduce_only) && isActive(o));
+  const slSize = sl ? Math.abs(parseFloat(sl.size || "0")) : 0;
+  const tpSize = tp ? Math.abs(parseFloat(tp.size || "0")) : 0;
+  const slCovers = !!sl && slSize >= size;
+  const tpCovers = !!tp && tpSize >= size;
+  return {
+    stopLoss: sl ? { price: parseFloat(sl.stop_price || sl.limit_price || "") || null, status: sl.state || sl.status || "open", size: slSize, covers: slCovers } : null,
+    takeProfit: tp ? { price: parseFloat(tp.stop_price || tp.limit_price || "") || null, status: tp.state || tp.status || "open", size: tpSize, covers: tpCovers } : null,
+    verified: slCovers && tpCovers,
+    status: slCovers && tpCovers ? "VERIFIED" : "UNVERIFIED",
+  };
+}
+
 export class PositionManager {
   constructor(private delta: DeltaClient, private db: DatabaseManager) {}
 
@@ -56,14 +86,13 @@ export class PositionManager {
   async verifyProtectiveOrders(productId: number, expectedSize: number): Promise<{ slPresent: boolean; tpPresent: boolean; verified: boolean; slSize?: number; tpSize?: number; error?: string }> {
     try {
       const orders = await this.delta.getOpenOrders(productId);
-      const sl = orders.find((o: any) => o.stop_order_type === "stop_loss_order" && o.reduce_only === "true");
-      const tp = orders.find((o: any) => o.stop_order_type === "take_profit_order" && o.reduce_only === "true");
+      const result = evaluateProtection({ product_id: productId, size: expectedSize }, orders);
       return {
-        verified: true,
-        slPresent: !!sl,
-        tpPresent: !!tp,
-        slSize: sl ? parseFloat(sl.size || "0") : undefined,
-        tpSize: tp ? parseFloat(tp.size || "0") : undefined,
+        verified: result.verified,
+        slPresent: !!result.stopLoss,
+        tpPresent: !!result.takeProfit,
+        slSize: result.stopLoss?.size,
+        tpSize: result.takeProfit?.size,
       };
     } catch (err: any) {
       return { verified: false, slPresent: false, tpPresent: false, error: err?.message || "PROTECTION_CHECK_FAILED" };

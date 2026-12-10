@@ -60,16 +60,20 @@ export default function App() {
     refreshPosition();
     refreshActivity();
     const activityTimer = setInterval(refreshActivity, 10000);
+    const positionTimer = setInterval(() => {
+      if (position?.flat === false) refreshPosition();
+    }, 8000);
     const statusTimer = setInterval(() => {
       refreshStatus();
       refreshAccount();
-      refreshPosition();
+      if (position?.flat !== false) refreshPosition();
     }, 60000);
     return () => {
       clearInterval(activityTimer);
+      clearInterval(positionTimer);
       clearInterval(statusTimer);
     };
-  }, [loggedIn]);
+  }, [loggedIn, position?.flat]);
 
   async function login(e: React.FormEvent) {
     e.preventDefault();

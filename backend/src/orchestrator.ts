@@ -217,9 +217,14 @@ export class Orchestrator {
             ema20: c.ema20 ?? null,
             ema50: c.ema50 ?? null,
             atr: c.atr ?? null,
-            status: "ANALYZED",
+            status: "SCREENED",
+            sentiment: "NOT EVALUATED",
+            rotation: "NOT EVALUATED",
+            technical: "NOT EVALUATED",
+            trap: "NOT EVALUATED",
+            risk: "NOT EVALUATED",
             steps: [
-              { agent: "MarketScanner", decision: "SCREENED", evidence: `score ${c.score}`, reason: "Eligible futures contract evaluated", ts: new Date().toISOString() },
+              { agent: "MarketScanner", decision: "SCREENED", evidence: `score ${c.score}`, reason: "Eligible futures contract evaluated by scanner", ts: new Date().toISOString() },
             ],
           }));
           recordActivity({
@@ -236,8 +241,10 @@ export class Orchestrator {
             recordActivity({ severity: "info", component: "TechnicalShort", symbol: cand.symbol, message: tech.decision, details: tech });
             const trail = this.lastTrail.find((t) => t.symbol === cand.symbol);
             if (trail) {
-              trail.status = tech.decision === "SHORT" ? "TECHNICAL" : "WAITING";
-              trail.steps.push({ agent: "TechnicalShort", decision: tech.decision, evidence: `ema20 ${cand.ema20} ema50 ${cand.ema50} rsi ${cand.rsi14}`, reason: tech.reason, ts: new Date().toISOString() });
+              trail.technical = tech.decision;
+              trail.status = tech.decision === "SHORT" ? "TECHNICAL_SHORT" : "TECHNICAL_WAIT";
+              trail.steps.push({ agent: "TechnicalShort", decision: tech.decision, evidence: `ema20 ${cand.ema20} ema50 ${cand.ema50} rsi ${cand.rsi14}`, reason: tech.reason || "technical evaluation", ts: new Date().toISOString() });
+              if (tech.decision !== "SHORT") trail.steps.push({ agent: "pipeline", decision: "WAITING", evidence: "did not proceed", reason: "Technical analyst returned WAIT", ts: new Date().toISOString() });
             }
             if (tech.decision !== "SHORT") continue;
             const trapResult = await this.trap.run(cand) as any;
@@ -245,8 +252,10 @@ export class Orchestrator {
               recordActivity({ severity: "warn", component: "TrapAuditor", symbol: cand.symbol, message: "VETO", details: trapResult });
               const trail = this.lastTrail.find((t) => t.symbol === cand.symbol);
               if (trail) {
-                trail.status = "REJECTED";
-                trail.steps.push({ agent: "TrapAuditor", decision: "VETO", evidence: `rsi ${cand.rsi14} score ${cand.score}`, reason: trapResult.reason, ts: new Date().toISOString() });
+                trail.status = "TRAP_VETO";
+                trail.trap = "VETO";
+                trail.steps.push({ agent: "TrapAuditor", decision: "VETO", evidence: `rsi ${cand.rsi14} score ${cand.score}`, reason: trapResult.reason || "trap veto", ts: new Date().toISOString() });
+                trail.steps.push({ agent: "pipeline", decision: "REJECTED", evidence: "did not proceed", reason: "Trap auditor vetoed the candidate", ts: new Date().toISOString() });
               }
               continue;
             }
@@ -284,6 +293,12 @@ export class Orchestrator {
               message: decision.approved ? "APPROVED" : "REJECTED",
               details: { code: decision.code },
             });
+            const riskTrail = this.lastTrail.find((t) => t.symbol === plan.symbol);
+            if (riskTrail) {
+              riskTrail.risk = decision.approved ? "APPROVED" : "REJECTED";
+              riskTrail.status = decision.approved ? "APPROVED" : "REJECTED";
+              riskTrail.steps.push({ agent: "risk", decision: decision.approved ? "APPROVED" : "REJECTED", evidence: decision.code || "risk check", reason: decision.approved ? "risk checks passed" : "risk engine rejected the plan", ts: new Date().toISOString() });
+            }
 
             if (decision.approved && this.entriesEnabled && this.state === "RUNNING") {
               if (!this.db.tryAcquirePositionLock("orchestrator")) continue;

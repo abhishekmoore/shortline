@@ -78,6 +78,7 @@ export class DatabaseManager {
         username TEXT NOT NULL,
         expires INTEGER NOT NULL
       );
+      INSERT OR IGNORE INTO position_lock (id, locked) VALUES (1, 0);
     `);
   }
 

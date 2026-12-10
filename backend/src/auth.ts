@@ -38,6 +38,10 @@ export function destroySession(id: string, db?: { destroySession: (id: string) =
   db?.destroySession(id);
 }
 
+export function clearSessionCache(): void {
+  sessions.clear();
+}
+
 let adminHash: string | null = null;
 
 export async function getAdminHash(): Promise<string> {
