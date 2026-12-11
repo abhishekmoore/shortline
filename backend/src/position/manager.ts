@@ -254,9 +254,9 @@ export class PositionManager {
       return Number((steps * safeTick).toFixed(decimals));
     };
     const mark = finiteNumber(position.mark_price) ?? entry;
-    const distance = Math.max(entry * 0.02, safeTick * 5);
-    let stopLoss = snap(Math.max(entry, mark) + distance, "up");
-    let takeProfit = snap(Math.min(entry, mark) - distance, "down");
+    const risk = Math.max(entry * 0.02, safeTick * 5);
+    let stopLoss = snap(Math.max(entry, mark) + risk, "up");
+    let takeProfit = snap(Math.min(entry, mark) - risk * 2, "down");
     if (!(stopLoss > mark) || !(takeProfit > 0 && takeProfit < mark)) {
       return { ok: false, error: "calculated protective prices are invalid" };
     }
