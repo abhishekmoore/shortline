@@ -410,17 +410,31 @@ export class Orchestrator {
 
             this.plannerStatus = { status: "RUNNING", activity: `planning ${cand.symbol}`, lastResult: null };
             const product = await this.delta.getProductBySymbol(cand.symbol).catch(() => null);
-            const planned = await this.planner.plan(cand.symbol, cand.productId, cand.lastClose, cand.atr, this.availableBalance, product, this.walletEquity || this.availableBalance);
+            const nowSec = Math.floor(Date.now() / 1000);
+            const candles15m = await this.delta.getCandles(cand.symbol, "15m", nowSec - 2 * 24 * 60 * 60, nowSec).catch(() => []);
+            const candles1h = await this.delta.getCandles(cand.symbol, "1h", nowSec - 7 * 24 * 60 * 60, nowSec).catch(() => []);
+            const ticker = await this.delta.getTicker(cand.symbol).catch(() => ({}));
+            const planned = await this.planner.plan(cand.symbol, cand.productId, cand.lastClose, cand.atr, this.availableBalance, product, this.walletEquity || this.availableBalance, {
+              candles15m: Array.isArray(candles15m) ? candles15m.map((c: any) => ({ time: Number(c.time), open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close) })) : [],
+              candles1h: Array.isArray(candles1h) ? candles1h.map((c: any) => ({ time: Number(c.time), open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close) })) : [],
+              bid: Number(ticker?.quotes?.best_bid || ticker?.bid || cand.lastClose),
+              ask: Number(ticker?.quotes?.best_ask || ticker?.ask || cand.lastClose),
+              mark: Number(ticker?.mark_price || cand.lastClose),
+              nowSec,
+            });
             if (!planned.ok) {
               this.plannerStatus = { status: "COMPLETED", activity: planned.reason, lastResult: null };
               const trail = this.lastTrail.find((t) => t.symbol === cand.symbol);
               if (trail) {
-                trail.status = "WAITING";
-                trail.steps.push({ agent: "TradePlanner", decision: "WAITING", evidence: planned.reason, reason: `Planner rejected the candidate: ${planned.reason}`, ts: new Date().toISOString() });
+                trail.status = "REJECTED";
+                trail.qualification = planned.reason;
+                trail.steps.push({ agent: "TradePlanner", decision: "REJECTED", evidence: planned.reason, reason: `Setup rejected: ${planned.reason}`, ts: new Date().toISOString() });
               }
               continue;
             }
             const plan = planned.plan;
+            const trailPlan = this.lastTrail.find((t) => t.symbol === cand.symbol);
+            if (trailPlan && plan.setup) Object.assign(trailPlan, { setup: plan.setup, entry: plan.entryPrice, stopLoss: plan.stopLoss, takeProfit: plan.takeProfit, netRR: plan.setup.netRR, grossRR: plan.setup.grossRR, qualification: "QUALIFIED" });
             this.plannerStatus = { status: "COMPLETED", activity: "plan created", lastResult: { symbol: plan.symbol, quantity: plan.quantity, leverage: plan.leverage, allocatedMargin: plan.allocatedMargin, notional: plan.notional } };
             recordActivity({ severity: "info", component: "TradePlanner", symbol: plan.symbol, message: "PLAN_CREATED", details: { quantity: plan.quantity, leverage: plan.leverage, stopLoss: plan.stopLoss, takeProfit: plan.takeProfit } });
 
