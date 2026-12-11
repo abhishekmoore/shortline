@@ -77,19 +77,23 @@ export class ExecutionEngine {
       }
 
       try {
-        const tick = 0.0001;
-        const stopLimit = Number((plan.stopLoss + tick * 3).toFixed(8));
-        const takeLimit = Number((plan.takeProfit + tick * 3).toFixed(8));
-        await this.client.placeBracketOrder({
-          product_id: plan.productId,
-          product_symbol: plan.symbol,
-          stop_loss_price: String(plan.stopLoss),
-          stop_loss_limit_price: String(stopLimit),
-          take_profit_price: String(plan.takeProfit),
-          take_profit_limit_price: String(takeLimit),
+        await this.client.placeOrder({
+          product_id: plan.productId, size: protectedSize, side: "buy", order_type: "market_order",
+          reduce_only: "true", stop_order_type: "stop_loss_order", stop_price: String(plan.stopLoss),
+          stop_trigger_method: "mark_price", time_in_force: "gtc", client_order_id: `${plan.clientOrderId}-sl`,
         });
       } catch (err) {
-        return this.handleProtectionFailure(plan, filledQty, fillPrice, partial, "BRACKET_PROTECTION_REJECTED", err, correlationId);
+        return this.handleProtectionFailure(plan, filledQty, fillPrice, partial, "STOP_LOSS_REJECTED", err, correlationId);
+      }
+      try {
+        await this.client.placeOrder({
+          product_id: plan.productId, size: protectedSize, side: "buy", order_type: "limit_order",
+          limit_price: String(plan.takeProfit), reduce_only: "true", stop_order_type: "take_profit_order",
+          stop_price: String(plan.takeProfit), stop_trigger_method: "mark_price", time_in_force: "gtc",
+          client_order_id: `${plan.clientOrderId}-tp`,
+        });
+      } catch (err) {
+        return this.handleProtectionFailure(plan, filledQty, fillPrice, partial, "TAKE_PROFIT_REJECTED", err, correlationId);
       }
 
       const protection = await this.positions.verifyProtectiveOrders(plan.productId, protectedSize);
