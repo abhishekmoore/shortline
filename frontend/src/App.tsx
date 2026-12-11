@@ -226,6 +226,8 @@ export default function App() {
               <div key={c.symbol} className="border border-slate-800 rounded-xl p-3">
                 <p className="font-medium">{c.symbol} · {c.status} · price {money(c.price)} · score {c.score ?? "—"}</p>
                 <p className="text-xs text-slate-400">RSI {c.rsi14 ?? "—"} · EMA20 {c.ema20 ?? "—"} · EMA50 {c.ema50 ?? "—"}</p>
+                {c.setup && <p className="text-xs text-slate-300">Setup {c.setup.setupType} · entry {money(c.setup.entry)} · SL {money(c.setup.stopLoss)} · TP {money(c.setup.takeProfit)} · gross {c.setup.grossRR} · net {c.setup.netRR} · support {money(c.setup.support)} · resistance {money(c.setup.resistance)}</p>}
+                {c.qualification && <p className="text-xs text-amber-300">Qualification: {c.qualification}</p>}
                 <ul className="mt-2 text-sm text-slate-300">
                   {(c.steps || []).map((s: any, i: number) => (
                     <li key={i}>{s.agent}: {s.decision} — {s.reason} ({s.evidence})</li>
