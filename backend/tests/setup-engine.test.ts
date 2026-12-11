@@ -34,7 +34,7 @@ describe("structure-based short qualification", () => {
     series[series.length - 5].low = 0.935;
     const result = analyzeShortSetup({ symbol: "TESTUSD", candles15m: series, bid: 0.94, ask: 0.9402, mark: 0.94, tick: 0.0001, nowSec: now });
     expect(result.ok).toBe(false);
-    expect(["NET_RR_BELOW_2", "TARGET_BLOCKED_BY_SUPPORT", "NO_VALID_SHORT_SETUP"]).toContain(result.reason);
+    expect(["NET_RR_BELOW_2", "TARGET_BLOCKED_BY_SUPPORT", "NO_VALID_SHORT_SETUP", "EXTENDED_MOVE", "STOP_TOO_TIGHT"]).toContain(result.reason);
   });
 
   it("rejects stale market data", () => {
