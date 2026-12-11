@@ -71,8 +71,8 @@ export class ExecutionEngine {
 
       fillPrice = parseFloat(entryOrder.average_fill_price || plan.entryPrice);
       const partial = filledQty < plan.quantity;
-      const protectedSize = Math.floor(filledQty);
-      if (protectedSize <= 0) {
+      const protectedSize = filledQty;
+      if (!(protectedSize > 0)) {
         return this.handleProtectionFailure(plan, filledQty, fillPrice, partial, "INVALID_PROTECTION_SIZE", null, correlationId);
       }
 
