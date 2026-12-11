@@ -80,9 +80,9 @@ function upsertOpenPosition(db: DatabaseManager["db"], symbol: string, quantity:
 }
 
 function closeOpenPositions(db: DatabaseManager["db"], symbol?: string): void {
-  const open = symbol
-    ? db.prepare(`SELECT symbol FROM positions WHERE symbol = ? AND status = 'open'`).all(symbol) as { symbol: string }[]
-    : db.prepare(`SELECT symbol FROM positions WHERE status = 'open'`).all() as { symbol: string }[];
+  const open = (symbol
+    ? db.prepare(`SELECT symbol FROM positions WHERE symbol = ? AND status = 'open'`).all(symbol)
+    : db.prepare(`SELECT symbol FROM positions WHERE status = 'open'`).all()) as { symbol: string }[] || [];
   for (const row of open) {
     db.prepare(`DELETE FROM positions WHERE symbol = ? AND status = 'closed'`).run(row.symbol);
   }
