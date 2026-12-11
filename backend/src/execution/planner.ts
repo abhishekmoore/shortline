@@ -3,6 +3,7 @@ import { config } from "../config.js";
 import { logger } from "../logger.js";
 import { sizePosition } from "./sizing.js";
 import crypto from "crypto";
+import { analyzeShortSetup, Candle, SetupTelemetry } from "./setup.js";
 
 export interface TradePlan {
   symbol: string;
@@ -17,6 +18,7 @@ export interface TradePlan {
   notional: number;
   estimatedRisk: number;
   clientOrderId: string;
+  setup?: SetupTelemetry;
 }
 
 export type PlanResult = { ok: true; plan: TradePlan } | { ok: false; reason: string };
@@ -38,7 +40,8 @@ export class TradePlanner {
     atr: number,
     availableBalance: number,
     product?: DeltaProduct | null,
-    equity?: number
+    equity?: number,
+    context?: { candles15m: Candle[]; candles1h?: Candle[]; candles4h?: Candle[]; bid: number; ask: number; mark: number; nowSec: number }
   ): Promise<PlanResult> {
     const walletEquity = equity && equity > 0 ? equity : availableBalance;
     if (!product) return { ok: false, reason: "PRODUCT_LOOKUP_FAILED" };
@@ -65,19 +68,27 @@ export class TradePlanner {
       return { ok: false, reason: sized.reason || "ALLOCATION_REJECTED" };
     }
 
+    if (!context?.candles15m?.length) return { ok: false, reason: "MISSING_STRUCTURE" };
     const tick = parseFloat(product.tick_size || "");
-    const distance = atr > 0 ? atr : entryPrice * 0.015;
-    let stopLoss = entryPrice + distance * 1.5;
-    let takeProfit = entryPrice - distance * 2.5;
-    if (Number.isFinite(tick) && tick > 0) {
-      stopLoss = snapToTick(stopLoss, tick, "up");
-      takeProfit = snapToTick(takeProfit, tick, "down");
+    const setup = analyzeShortSetup({
+      symbol,
+      candles15m: context.candles15m,
+      candles1h: context.candles1h,
+      candles4h: context.candles4h,
+      bid: context.bid || entryPrice,
+      ask: context.ask || entryPrice,
+      mark: context.mark || entryPrice,
+      tick: Number.isFinite(tick) && tick > 0 ? tick : 0.0001,
+      nowSec: context.nowSec,
+    });
+    if (!setup.ok) {
+      logger.warn({ symbol, reason: setup.reason, telemetry: setup.telemetry }, "Plan rejected by setup qualification");
+      return { ok: false, reason: setup.reason };
     }
-    if (!(stopLoss > entryPrice) || !(takeProfit > 0 && takeProfit < entryPrice)) {
-      logger.warn({ symbol, entryPrice, stopLoss, takeProfit, atr, tick }, "Plan rejected — invalid protective prices");
-      return { ok: false, reason: "INVALID_PROTECTIVE_PRICES" };
-    }
-    const estimatedRisk = Math.abs(stopLoss - entryPrice) * sized.quantity * contractValue;
+    const stopLoss = setup.telemetry.stopLoss!;
+    const takeProfit = setup.telemetry.takeProfit!;
+    const qualifiedEntry = setup.telemetry.entry || entryPrice;
+    const estimatedRisk = Math.abs(stopLoss - qualifiedEntry) * sized.quantity * contractValue;
 
     return {
       ok: true,
@@ -85,7 +96,7 @@ export class TradePlanner {
         symbol,
         productId,
         side: "SHORT",
-        entryPrice,
+        entryPrice: qualifiedEntry,
         stopLoss,
         takeProfit,
         quantity: sized.quantity,
@@ -94,7 +105,8 @@ export class TradePlanner {
         notional: sized.actualNotional,
         estimatedRisk: Number(estimatedRisk.toFixed(2)),
         clientOrderId: `sl-${crypto.randomUUID().slice(0, 12)}`,
-      },
+        setup: setup.telemetry,
+      } as TradePlan,
     };
   }
 }
