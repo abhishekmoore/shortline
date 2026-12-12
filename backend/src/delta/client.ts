@@ -125,6 +125,11 @@ export class DeltaClient {
     return this.request("GET", "/v2/positions/margined");
   }
 
+  async getOrderHistory(pageSize = 100): Promise<any[]> {
+    const result = await this.request<any>("GET", "/v2/orders/history", undefined, { page_size: pageSize });
+    return Array.isArray(result) ? result : [];
+  }
+
   async getOpenOrders(productId?: number): Promise<any[]> {
     const states = ["open", "pending"];
     const all: any[] = [];
