@@ -15,6 +15,9 @@ STAMP="$(date -u +%Y%m%d%H%M%S)"
 STAGE="$ROOT/staging-$STAMP"
 SRC="/tmp/candleguard-src-$STAMP"
 SITE_BACKUP="/root/shortline.nginx.$STAMP"
+UI="/var/www/candleguard-ui"
+UI_BACKUP="/var/www/candleguard-ui.previous-$STAMP"
+UI_STAGE="/var/www/candleguard-ui.stage-$STAMP"
 PREVIOUS=""
 NGINX_CHANGED=0
 
@@ -30,6 +33,11 @@ rollback() {
     sudo systemctl stop candleguard || true
     sudo systemctl disable candleguard || true
     echo "First install failed. Stopped new CANDLEGUARD service only."
+  fi
+  if [[ -d "$UI_BACKUP" ]]; then
+    sudo rm -rf "$UI" || true
+    sudo mv "$UI_BACKUP" "$UI" || true
+    echo "Restored previous frontend: $UI"
   fi
   if [[ "$NGINX_CHANGED" == "1" && -f "$SITE_BACKUP" ]]; then
     sudo cp -a "$SITE_BACKUP" "$SITE" || true
@@ -90,6 +98,12 @@ RELEASE="$RELEASES/${SHA}-${STAMP}"
 if [[ -e "$RELEASE" ]]; then rollback "release already exists: $RELEASE"; fi
 sudo mv "$STAGE" "$RELEASE"
 sudo ln -sfn "$RELEASE" "$APP"
+if [[ -d "$UI" ]]; then sudo cp -a "$UI" "$UI_BACKUP"; fi
+sudo rm -rf "$UI_STAGE"
+sudo cp -a "$RELEASE/frontend" "$UI_STAGE"
+sudo chown -R www-data:www-data "$UI_STAGE" || sudo chown -R deploy:deploy "$UI_STAGE"
+sudo rm -rf "$UI"
+sudo mv "$UI_STAGE" "$UI"
 
 sudo tee /etc/systemd/system/candleguard.service >/dev/null << 'UNITEOF'
 [Unit]

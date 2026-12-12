@@ -167,3 +167,21 @@ describe("CANDLEGUARD release blockers", () => {
     fs.rmSync(file, { force: true });
   });
 });
+import { hasContinuity } from "../src/candleguard/scanner.js";
+
+describe("CANDLEGUARD sequence gaps", () => {
+  it("detects a gap anywhere and ignores malformed order", () => {
+    expect(hasContinuity(0, [{ time: 60 }, { time: 120 }])).toBe(true);
+    expect(hasContinuity(0, [{ time: 120 }])).toBe(false);
+    expect(hasContinuity(0, [{ time: 60 }, { time: 180 }])).toBe(false);
+    expect(hasContinuity(0, [{ time: 60 }, { time: 60 }])).toBe(false);
+    expect(hasContinuity(0, [{ time: 120 }, { time: 60 }])).toBe(false);
+  });
+
+  it("does not advance memory when gap baseline persistence fails", async () => {
+    const last = new Map<string, number>([["SOLUSD", 0]]);
+    const candles = [{ time: 0, open: 1, high: 2, low: 0.5, close: 1 }, { time: 60, open: 1, high: 2, low: 0.5, close: 1 }, { time: 180, open: 1, high: 2, low: 0.5, close: 1 }];
+    await scanOnce({ symbols: ["SOLUSD"], nowSec: 240, lastProcessed: last, maxActiveCycles: 1, activeCount: 0, getCandles: async () => candles, persist: () => ({ inserted: false, processed: false }) });
+    expect(last.get("SOLUSD")).toBe(0);
+  });
+});

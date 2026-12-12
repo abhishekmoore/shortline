@@ -1,5 +1,17 @@
 import { heikinAshi } from "./heikinAshi.js";
 
+export function hasContinuity(last: number, pending: { time: number }[]) {
+  let expected = last + 60;
+  const seen = new Set<number>();
+  for (const candle of pending) {
+    const time = Number(candle.time);
+    if (seen.has(time) || time !== expected) return false;
+    seen.add(time);
+    expected = time + 60;
+  }
+  return true;
+}
+
 export function finalizedCandles(candles: any[], nowSec: number, timeframeSec = 60) {
   return (Array.isArray(candles) ? candles : [])
     .filter((c) => Number.isFinite(Number(c?.time)) && Number(c.time) + timeframeSec <= nowSec)
@@ -50,7 +62,7 @@ export async function scanOnce(input: {
         results.push({ symbol, accepted: false, reason: "NO_NEW_CANDLE", candleTime: Number(closed[closed.length - 1].time), retrieved: true });
         continue;
       }
-      if (Number(pending[0].time) - last > 60) {
+      if (!hasContinuity(last, pending)) {
         const baseline = Number(closed[closed.length - 1].time);
         const saved = input.persist({ symbol, direction: "SKIP", referenceClose: closed[closed.length - 1].close, bodyRatio: null, status: "GAP", reason: "HISTORY_GAP", candleTime: baseline });
         if (saved.processed) input.lastProcessed.set(symbol, baseline);
