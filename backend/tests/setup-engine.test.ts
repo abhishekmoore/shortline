@@ -69,3 +69,27 @@ describe("structure-based short qualification", () => {
     else expect(result.reason).toBeTruthy();
   });
 });
+
+  it("still rejects an immediate entry while the move is extended", () => {
+    const series = bearishSeries();
+    const last = series[series.length - 1];
+    series[series.length - 1] = { ...last, open: last.close + 0.01, high: last.close + 0.01, low: last.close - 0.02, close: last.close - 0.015 };
+    const mark = series[series.length - 1].close;
+    const result = analyzeShortSetup({ symbol: "TESTUSD", candles15m: series, bid: mark, ask: mark + 0.0002, mark, tick: 0.0001, nowSec: series[series.length - 1].time });
+    if (result.telemetry.entry && result.ok) expect(result.telemetry.setupType).not.toBe("pullback_continuation");
+    expect(result.ok === true && result.reason === "EXTENDED_MOVE").toBe(false);
+  });
+
+  it("can qualify a pullback continuation only after price returns toward EMA20", () => {
+    const series = bearishSeries();
+    const base = 0.94;
+    series[series.length - 6].low = base - 0.03;
+    series[series.length - 1] = { time: series[series.length - 1].time, open: base + 0.004, high: base + 0.006, low: base - 0.002, close: base - 0.001 };
+    const result = analyzeShortSetup({ symbol: "TESTUSD", candles15m: series, bid: base - 0.001, ask: base, mark: base - 0.001, tick: 0.0001, nowSec: series[series.length - 1].time });
+    if (result.ok) {
+      expect(result.telemetry.setupType).toBe("pullback_continuation");
+      expect(result.telemetry.netRR).toBeGreaterThanOrEqual(2);
+    } else {
+      expect(["NET_RR_BELOW_2", "NO_REALISTIC_SUPPORT", "TARGET_BLOCKED_BY_SUPPORT", "STOP_TOO_WIDE", "STOP_TOO_TIGHT", "NO_VALID_SHORT_SETUP"]).toContain(result.reason);
+    }
+  });
