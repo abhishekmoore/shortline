@@ -275,3 +275,27 @@ describe("CANDLEGUARD recovery exposure", () => {
     fs.rmSync(file, { force: true });
   });
 });
+
+describe("CANDLEGUARD signed position size", () => {
+  async function recoverWith(positions: any[]) {
+    const file = `/tmp/cg-size-${Date.now()}-${Math.random()}.db`;
+    const store = new CandleguardStore(file);
+    const engine = new CandleguardEngine(store, { getCandles: async () => [], getPositions: async () => positions, hedgeCapability: async () => ({ verified: false, reason: "x" }), verifyAccount: async () => ({ ok: true, reason: "x" }) });
+    await engine.recover();
+    fs.rmSync(file, { force: true });
+    return engine;
+  }
+
+  it("treats positive, negative, zero, and invalid sizes correctly", async () => {
+    expect((await recoverWith([{ size: 1 }])).reconciliation).toBe("UNRESOLVED");
+    expect((await recoverWith([{ size: -2 }])).reconciliation).toBe("UNRESOLVED");
+    expect((await recoverWith([{ size: 0 }])).reconciliation).toBe("OK");
+    const invalid = await recoverWith([{ symbol: "SOLUSD" }]);
+    expect(invalid.reconciliation).toBe("UNRESOLVED");
+    expect(invalid.entriesEnabled).toBe(false);
+    const short = await recoverWith([{ symbol: "SOLUSD", size: -1 }]);
+    expect(short.reconciliation).toBe("UNRESOLVED");
+    expect(short.entriesEnabled).toBe(false);
+    expect(short.lastError).toBe("UNMANAGED_EXCHANGE_EXPOSURE");
+  });
+});

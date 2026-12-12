@@ -164,7 +164,18 @@ persist: (row) => this.store.persistSignal(row),
       this.lastError = "POSITIONS_UNAVAILABLE";
       return;
     }
-    const exposure = positions.filter((p: any) => Number(p?.size ?? p?.quantity) > 0);
+    const exposure = [];
+    for (const position of positions) {
+      const raw = position?.size ?? position?.quantity;
+      const size = Number(raw);
+      if (raw === undefined || raw === null || raw === "" || !Number.isFinite(size)) {
+        this.reconciliation = "UNRESOLVED";
+        this.entriesEnabled = false;
+        this.lastError = "POSITION_SIZE_INVALID";
+        return;
+      }
+      if (size !== 0) exposure.push(position);
+    }
     if (!row) {
       if (exposure.length) {
         this.reconciliation = "UNRESOLVED";
