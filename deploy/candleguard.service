@@ -5,8 +5,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=shortline
-WorkingDirectory=/opt/shortline-new/backend
+User=deploy
+WorkingDirectory=/opt/candleguard/app/backend
 EnvironmentFile=/opt/candleguard/.env
 ExecStart=/usr/bin/node dist/candleguard/main.js
 Restart=always
