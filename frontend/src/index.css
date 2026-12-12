@@ -1,1 +1,117 @@
 @import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --bg: #04110d;
+  --panel: rgba(8, 24, 20, 0.72);
+  --line: rgba(45, 255, 196, 0.28);
+  --cyan: #3ee7ff;
+  --green: #39f3a2;
+  --amber: #f5b942;
+  --red: #ff5d73;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: #d7fff4;
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+}
+
+.command-shell {
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at 20% 0%, rgba(62, 231, 255, 0.12), transparent 28%),
+    radial-gradient(circle at 80% 10%, rgba(57, 243, 162, 0.08), transparent 24%),
+    linear-gradient(180deg, #020806, #071612 40%, #04110d);
+  position: relative;
+  overflow-x: hidden;
+}
+
+.command-shell::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgba(62, 231, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(62, 231, 255, 0.05) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(circle at center, black, transparent 78%);
+  animation: grid-drift 18s linear infinite;
+}
+
+.hud-panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35), inset 0 0 24px rgba(62, 231, 255, 0.04);
+  backdrop-filter: blur(16px);
+  transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.hud-panel:hover {
+  transform: translateY(-2px);
+  border-color: rgba(62, 231, 255, 0.55);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.4), 0 0 24px rgba(62, 231, 255, 0.12);
+}
+
+.live-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--green);
+  box-shadow: 0 0 12px var(--green);
+  animation: pulse 1.8s ease-in-out infinite;
+}
+
+.status-running { color: var(--green); }
+.status-warn { color: var(--amber); }
+.status-bad { color: var(--red); }
+.status-info { color: var(--cyan); }
+
+.hud-input, .hud-button {
+  background: rgba(2, 10, 8, 0.8);
+  border: 1px solid rgba(62, 231, 255, 0.25);
+  color: #e7fff8;
+  border-radius: 10px;
+}
+
+.hud-button {
+  padding: 0.55rem 1rem;
+  transition: box-shadow 160ms ease, border-color 160ms ease;
+}
+
+.hud-button:hover:not(:disabled) {
+  border-color: var(--cyan);
+  box-shadow: 0 0 16px rgba(62, 231, 255, 0.2);
+}
+
+.hud-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.hud-table th, .hud-table td {
+  border-bottom: 1px solid rgba(62, 231, 255, 0.12);
+  padding: 0.55rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.hud-table th { color: #8ef6ff; font-weight: 600; }
+
+@keyframes pulse {
+  0%, 100% { opacity: 0.55; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes grid-drift {
+  from { transform: translateY(0); }
+  to { transform: translateY(48px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .command-shell::before, .live-dot, .hud-panel { animation: none; transition: none; }
+}

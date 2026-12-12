@@ -31,6 +31,10 @@ export default function App() {
   const [historyQuery, setHistoryQuery] = useState({ symbol: "", side: "", status: "", q: "", page: 1 });
   const [openPosition, setOpenPosition] = useState("");
   const [symbol, setSymbol] = useState("SOLUSD");
+  const [activityFilter, setActivityFilter] = useState("ALL");
+  const [activitySort, setActivitySort] = useState<"desc" | "asc">("desc");
+  const [openEvent, setOpenEvent] = useState("");
+  const [activityPage, setActivityPage] = useState(1);
 
   async function refreshStatus() {
     const res = await fetch("/admin/status", { credentials: "include" });
@@ -141,17 +145,23 @@ export default function App() {
     setMessage(JSON.stringify(await res.json()));
   }
 
-  if (checking) return <div className="min-h-screen bg-slate-950 text-slate-200 p-10">Checking session…</div>;
+  const activityRows = [...activity]
+    .filter((e) => activityFilter === "ALL" || e.component === activityFilter)
+    .sort((a, b) => activitySort === "desc" ? String(b.ts).localeCompare(String(a.ts)) : String(a.ts).localeCompare(String(b.ts)));
+  const activityComponents = ["ALL", ...Array.from(new Set(activity.map((e) => e.component).filter(Boolean)))];
+  const activitySlice = activityRows.slice((activityPage - 1) * 12, activityPage * 12);
+
+  if (checking) return <div className="command-shell text-slate-200 p-10">Checking session…</div>;
 
   if (!loggedIn) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
-        <form onSubmit={login} className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-xl">
+      <div className="command-shell flex items-center justify-center p-6">
+        <form onSubmit={login} className="hud-panel w-full max-w-sm p-8">
           <h1 className="text-2xl font-semibold">SHORTLINE</h1>
           <p className="text-sm text-slate-400 mt-1">Live short futures desk</p>
-          <input className="mt-6 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2" placeholder="Username" value={username} onChange={(e) => setUsername(e.target.value)} />
-          <input className="mt-3 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2" type="password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} />
-          <button className="mt-4 w-full rounded-lg bg-cyan-600 py-2 font-medium">Login</button>
+          <input className="hud-input mt-6 w-full px-3 py-2" placeholder="Username" value={username} onChange={(e) => setUsername(e.target.value)} />
+          <input className="hud-input mt-3 w-full px-3 py-2" type="password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <button className="hud-button mt-4 w-full font-medium">Login</button>
           {message && <p className="mt-3 text-sm text-rose-300">{message}</p>}
         </form>
       </div>
@@ -163,16 +173,14 @@ export default function App() {
   const prot = position?.protection;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="border-b border-slate-800 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-wide">SHORTLINE</h1>
-          <p className="text-xs text-slate-400">LIVE · SHORT · Isolated · Max 1 · 2% · 3x</p>
-        </div>
+    <div className="command-shell">
+      <header className="px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3"><span className="live-dot" /><div><h1 className="text-xl font-semibold tracking-[0.2em]">SHORTLINE</h1>
+          <p className="text-xs text-cyan-200/70">LIVE · SHORT · Isolated · Max 1 · 2% · 3x</p></div></div>
         <div className="text-sm text-slate-300 flex gap-4 items-center">
           <span>Exchange: {account?.connected ? "connected" : "unavailable"}</span>
           <span>State: {state}</span>
-          <button onClick={logout} className="rounded-lg border border-slate-700 px-3 py-1">Logout</button>
+          <button onClick={logout} className="hud-button">Logout</button>
         </div>
       </header>
 
@@ -187,14 +195,14 @@ export default function App() {
         </section>
 
         <section className="flex flex-wrap gap-2">
-          <button disabled={state !== "STOPPED" && state !== "PAUSED"} onClick={() => control("/admin/start")} className="rounded-lg bg-slate-800 px-4 py-2 disabled:opacity-40">START</button>
-          <button disabled={state !== "RUNNING"} onClick={() => control("/admin/pause")} className="rounded-lg bg-slate-800 px-4 py-2 disabled:opacity-40">PAUSE</button>
-          <button disabled={state === "STOPPED"} onClick={() => control("/admin/stop", "STOP disables new entries and keeps managing exposure. Continue?")} className="rounded-lg bg-slate-800 px-4 py-2 disabled:opacity-40">STOP</button>
-          <button onClick={emergencyClose} className="rounded-lg bg-rose-800 px-4 py-2">EMERGENCY CLOSE</button>
+          <button disabled={state !== "STOPPED" && state !== "PAUSED"} onClick={() => control("/admin/start")} className="hud-button disabled:opacity-40">START</button>
+          <button disabled={state !== "RUNNING"} onClick={() => control("/admin/pause")} className="hud-button disabled:opacity-40">PAUSE</button>
+          <button disabled={state === "STOPPED"} onClick={() => control("/admin/stop", "STOP disables new entries and keeps managing exposure. Continue?")} className="hud-button disabled:opacity-40">STOP</button>
+          <button onClick={emergencyClose} className="hud-button status-bad">EMERGENCY CLOSE</button>
           {message && <span className="text-sm text-slate-400 self-center">{message}</span>}
         </section>
 
-        <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+        <section className="hud-panel p-5">
           <h2 className="text-lg font-medium mb-3">Current position</h2>
           {position?.error && <p className="text-rose-300">Sync failed: {position.error}</p>}
           {position?.flat && <p className="text-slate-400">EMPTY POSITION. Latest candidate: {status?.topCandidate?.symbol || "none"}</p>}
@@ -224,7 +232,7 @@ export default function App() {
           <h2 className="text-lg font-medium mb-3">Agent command center</h2>
           <div className="grid md:grid-cols-2 gap-4">
             {(status?.agents || []).map((a: any) => (
-              <article key={a.name} className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+              <article key={a.name} className="hud-panel p-4">
                 <h3 className="font-medium">{NAMES[a.name] || a.name}</h3>
                 <p className="text-xs text-cyan-300 mt-1">{a.status}</p>
                 <p className="text-sm mt-2">{a.activity}</p>
@@ -236,7 +244,7 @@ export default function App() {
               </article>
             ))}
             {(status?.pipeline || []).map((p: any) => (
-              <article key={p.name} className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+              <article key={p.name} className="hud-panel p-4">
                 <h3 className="font-medium">{NAMES[p.name] || p.name}</h3>
                 <p className="text-xs text-cyan-300 mt-1">{p.status}</p>
                 <p className="text-sm mt-2">{p.activity}</p>
@@ -247,7 +255,7 @@ export default function App() {
           </div>
         </section>
 
-        <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+        <section className="hud-panel p-5">
           <h2 className="text-lg font-medium mb-3">Candidate analysis</h2>
           {(status?.candidates || []).length === 0 && <p className="text-slate-400">No evaluated pairs yet. Start the desk to scan.</p>}
           <div className="space-y-3">
@@ -267,10 +275,10 @@ export default function App() {
           </div>
         </section>
 
-        <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+        <section className="hud-panel p-5">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
             <h2 className="text-lg font-medium">BOT ORDER HISTORY</h2>
-            <button onClick={syncHistory} className="rounded-lg bg-slate-800 px-3 py-1 text-sm">Refresh</button>
+            <button onClick={syncHistory} className="hud-button text-sm">Refresh</button>
           </div>
           {historyLoading && <p className="text-slate-400">Loading bot order history…</p>}
           {historyError && <p className="text-rose-300">History error: {historyError}</p>}
@@ -283,11 +291,11 @@ export default function App() {
                 <p className={history.summary.totalRealizedPnl >= 0 ? "text-emerald-300" : "text-rose-300"}>Realized P&L: {history.summary.totalRealizedPnl}</p>
               </div>
               <div className="flex flex-wrap gap-2 mb-3 text-sm">
-                <input placeholder="Symbol" value={historyQuery.symbol} onChange={(e) => setHistoryQuery({ ...historyQuery, symbol: e.target.value.toUpperCase() })} className="rounded bg-slate-950 border border-slate-700 px-2 py-1" />
-                <select value={historyQuery.side} onChange={(e) => setHistoryQuery({ ...historyQuery, side: e.target.value })} className="rounded bg-slate-950 border border-slate-700 px-2 py-1"><option value="">Side</option><option>BUY</option><option>SELL</option></select>
-                <select value={historyQuery.status} onChange={(e) => setHistoryQuery({ ...historyQuery, status: e.target.value })} className="rounded bg-slate-950 border border-slate-700 px-2 py-1"><option value="">Status</option><option>FILLED</option><option>PARTIALLY FILLED</option><option>CANCELLED</option><option>REJECTED</option></select>
-                <input placeholder="Order or position ID" value={historyQuery.q} onChange={(e) => setHistoryQuery({ ...historyQuery, q: e.target.value })} className="rounded bg-slate-950 border border-slate-700 px-2 py-1" />
-                <button onClick={() => loadHistory(1)} className="rounded bg-slate-800 px-3 py-1">Apply</button>
+                <input placeholder="Symbol" value={historyQuery.symbol} onChange={(e) => setHistoryQuery({ ...historyQuery, symbol: e.target.value.toUpperCase() })} className="hud-input px-2 py-1" />
+                <select value={historyQuery.side} onChange={(e) => setHistoryQuery({ ...historyQuery, side: e.target.value })} className="hud-input px-2 py-1"><option value="">Side</option><option>BUY</option><option>SELL</option></select>
+                <select value={historyQuery.status} onChange={(e) => setHistoryQuery({ ...historyQuery, status: e.target.value })} className="hud-input px-2 py-1"><option value="">Status</option><option>FILLED</option><option>PARTIALLY FILLED</option><option>CANCELLED</option><option>REJECTED</option></select>
+                <input placeholder="Order or position ID" value={historyQuery.q} onChange={(e) => setHistoryQuery({ ...historyQuery, q: e.target.value })} className="hud-input px-2 py-1" />
+                <button onClick={() => loadHistory(1)} className="hud-button">Apply</button>
               </div>
               <p className="text-xs text-slate-500 mb-2">Last sync: {history.syncedAt || "never"} · page {history.page} of {Math.max(1, Math.ceil(history.total / history.pageSize))}</p>
               {history.groups.length === 0 && <p className="text-slate-400">No Shortline bot orders found.</p>}
@@ -321,15 +329,43 @@ export default function App() {
           )}
         </section>
 
-        <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-          <h2 className="text-lg font-medium mb-3">Activity</h2>
-          <div className="max-h-72 overflow-auto text-sm space-y-2">
-            {activity.map((e) => (
-              <div key={e.id}>
-                <p>{e.ts} · {e.component}{e.symbol ? ` · ${e.symbol}` : ""} · {e.message}</p>
-                {e.details && <pre className="text-xs text-slate-400">{JSON.stringify(e.details)}</pre>}
-              </div>
-            ))}
+        <section className="hud-panel p-5 overflow-x-auto">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <h2 className="text-lg font-medium">Activity</h2>
+            <div className="flex gap-2 text-sm">
+              <select value={activityFilter} onChange={(e) => { setActivityFilter(e.target.value); setActivityPage(1); }} className="hud-input px-2 py-1">
+                {activityComponents.map((c) => <option key={c}>{c}</option>)}
+              </select>
+              <button className="hud-button" onClick={() => setActivitySort(activitySort === "desc" ? "asc" : "desc")}>Time {activitySort}</button>
+            </div>
+          </div>
+          {activitySlice.length === 0 && <p className="text-slate-400">No activity records.</p>}
+          <table className="hud-table min-w-[760px]">
+            <thead><tr><th>Timestamp</th><th>Component</th><th>Event</th><th>Symbol</th><th>Details</th><th>Status</th></tr></thead>
+            <tbody>
+              {activitySlice.map((e) => {
+                const status = String(e.severity || "info").toUpperCase();
+                const tone = status === "ERROR" || status === "CRITICAL" ? "status-bad" : status === "WARN" ? "status-warn" : "status-info";
+                return (
+                  <React.Fragment key={e.id}>
+                    <tr onClick={() => setOpenEvent(openEvent === e.id ? "" : e.id)} className="cursor-pointer">
+                      <td>{e.ts ? new Date(e.ts).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "N/A"}</td>
+                      <td>{e.component || "N/A"}</td>
+                      <td>{e.message || "N/A"}</td>
+                      <td>{e.symbol || "—"}</td>
+                      <td>{e.details ? "expand" : e.message || "—"}</td>
+                      <td className={tone}>{status}</td>
+                    </tr>
+                    {openEvent === e.id && <tr><td colSpan={6}><pre className="text-xs text-slate-300 whitespace-pre-wrap">{JSON.stringify(e.details || e, null, 2)}</pre></td></tr>}
+                  </React.Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+          <div className="mt-3 flex gap-2 text-sm">
+            <button className="hud-button" disabled={activityPage === 1} onClick={() => setActivityPage(activityPage - 1)}>Prev</button>
+            <span className="self-center">Page {activityPage}</span>
+            <button className="hud-button" disabled={activityPage * 12 >= activityRows.length} onClick={() => setActivityPage(activityPage + 1)}>Next</button>
           </div>
         </section>
 
@@ -346,7 +382,7 @@ export default function App() {
 
 function Card({ title, value }: { title: string; value: string }) {
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+    <div className="hud-panel p-4">
       <p className="text-xs text-slate-400">{title}</p>
       <p className="text-lg mt-1">{value}</p>
     </div>
