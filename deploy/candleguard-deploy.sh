@@ -155,7 +155,8 @@ fi
 
 sudo cp -a "$SITE" "$SITE_BACKUP"
 NGINX_CHANGED=1
-sudo python3 "$RELEASE/deploy/nginx_upsert.py" "$SITE" || rollback "nginx update failed"sudo nginx -t || rollback "nginx -t failed"
+sudo python3 "$SRC/deploy/nginx_upsert.py" "$SITE" || rollback "nginx update failed"
+sudo nginx -t || rollback "nginx -t failed"
 sudo systemctl reload nginx || rollback "nginx reload failed"
 curl -fsS http://127.0.0.1/candleguard/health >/dev/null || rollback "proxy health failed"
 
