@@ -40,3 +40,28 @@ export function hedgeVerifiedLegs(entryQty: number, positions: { symbol: string;
 export function canWrite(): boolean {
   return liveOrdersEnabled();
 }
+
+export interface ExitLeg { symbol: string; side: "LONG" | "SHORT"; remaining: number; }
+
+export function confirmedLegs(symbol: string, positions: any[]): ExitLeg[] {
+  return (Array.isArray(positions) ? positions : [])
+    .filter((p) => p.symbol === symbol && Number.isFinite(Number(p.size ?? p.quantity)) && Number(p.size ?? p.quantity) > 0)
+    .map((p) => ({ symbol, side: String(p.side).toUpperCase() as "LONG" | "SHORT", remaining: Number(p.size ?? p.quantity) }));
+}
+
+export function exitClientId(cycleId: string, side: string) {
+  return `${cycleId}-exit-${side.toLowerCase()}`;
+}
+
+export function existingExit(orders: any[], clientId: string) {
+  return (Array.isArray(orders) ? orders : []).find((o) => o.client_order_id === clientId);
+}
+
+export async function submitExitLeg(client: { placeOrder?: (b: Record<string, unknown>) => Promise<any> }, cycleId: string, leg: ExitLeg) {
+  const clientOrderId = exitClientId(cycleId, leg.side);
+  return { clientOrderId, ...(await submitOwnedOrder(client, { client_order_id: clientOrderId, symbol: leg.symbol, side: leg.side === "LONG" ? "sell" : "buy", size: leg.remaining, reduce_only: true, order_type: "market_order" })) };
+}
+
+export function exposureFlat(symbol: string, positions: any[]): boolean {
+  return confirmedLegs(symbol, positions).length === 0;
+}

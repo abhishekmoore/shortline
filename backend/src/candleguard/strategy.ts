@@ -14,6 +14,7 @@ export interface Cycle {
   signalTime?: number;
   entryOrderId?: string | null;
   hedgeOrderId?: string | null;
+  exitOrderIds?: string[];
 }
 
 export function entryAccepted(direction: "LONG" | "SHORT", fill: number, referenceClose: number): boolean {

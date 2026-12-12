@@ -160,3 +160,28 @@ describe("CANDLEGUARD execution lifecycle", () => {
     expect(reconcileRecovery({ dbCycle: cycle, positions: [{ symbol: "SOLUSD", side: "LONG", size: 2 }], orders: [{ client_order_id: "cg-1" }] }).reason).toBe("HEDGE_LEGS_UNMATCHED");
   });
 });
+import { confirmedLegs, exitClientId, existingExit, submitExitLeg, exposureFlat } from "../src/candleguard/execution.js";
+
+describe("CANDLEGUARD exit", () => {
+  it("exits only confirmed remaining quantity and prevents duplicates", async () => {
+    const legs = confirmedLegs("SOLUSD", [{ symbol: "SOLUSD", side: "LONG", size: 2 }, { symbol: "SOLUSD", side: "SHORT", size: 1 }]);
+    expect(legs.map((l) => l.remaining)).toEqual([2, 1]);
+    const id = exitClientId("cg-1", "LONG");
+    expect(existingExit([{ client_order_id: id }], id)).toBeTruthy();
+    process.env.CANDLEGUARD_LIVE_ORDERS = "false";
+    let calls = 0;
+    const result = await submitExitLeg({ placeOrder: async () => { calls += 1; return {}; } }, "cg-1", legs[0]);
+    expect(result.submitted).toBe(false);
+    expect(calls).toBe(0);
+  });
+
+  it("does not mark flat while any owned leg remains", () => {
+    expect(exposureFlat("SOLUSD", [{ symbol: "SOLUSD", side: "LONG", size: 1 }])).toBe(false);
+    expect(exposureFlat("SOLUSD", [])).toBe(true);
+  });
+
+  it("keeps an exiting cycle blocked until both hedged legs are flat", () => {
+    const cycle = { id: "cg-1", symbol: "SOLUSD", direction: "LONG", entryQty: 2, state: "EXITING" };
+    expect(reconcileRecovery({ dbCycle: cycle, positions: [{ symbol: "SOLUSD", side: "LONG", size: 1 }], orders: [{ client_order_id: "cg-1-exit-long" }] }).entriesAllowed).toBe(false);
+  });
+});
