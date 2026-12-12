@@ -40,3 +40,18 @@ export function ownedByCycle(position: any, cycle: { id: string; entryOrderId?: 
   const marker = String(position?.client_order_id || position?.order_id || "");
   return links.some((link) => marker.includes(link));
 }
+
+export function canMarkClosed(input: { expectedLegs: string[]; intents: ExitIntent[]; ordersByClientId: Record<string, any> }): { ok: boolean; reason: string } {
+  if (!input.expectedLegs.length) return { ok: false, reason: "NO_EXPECTED_LEGS_NOT_PROOF_OF_FLAT" };
+  for (const side of input.expectedLegs) {
+    const intent = input.intents.find((item) => item.side === side);
+    const order = intent ? input.ordersByClientId[intent.clientOrderId] : null;
+    if (!intent || !order) return { ok: false, reason: "EXIT_ORDER_NOT_RECONCILED" };
+    if (statusFromOrder(order) !== "EXIT_FILLED") return { ok: false, reason: "EXIT_NOT_FILLED" };
+  }
+  return { ok: true, reason: "ALL_EXPECTED_LEGS_RECONCILED" };
+}
+
+export function ownershipAvailable(position: any): boolean {
+  return Boolean(position && (position.client_order_id || position.order_id || position.originating_order_id));
+}

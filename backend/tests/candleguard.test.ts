@@ -214,3 +214,18 @@ describe("CANDLEGUARD exit retry", () => {
     expect(statusFromOrder(null)).toBe("EXIT_UNKNOWN");
   });
 });
+import { canMarkClosed, ownershipAvailable } from "../src/candleguard/exit.js";
+
+describe("CANDLEGUARD exit engine", () => {
+  it("does not treat missing ownership metadata as owned", () => {
+    expect(ownershipAvailable({ symbol: "SOLUSD", size: 2 })).toBe(false);
+    expect(ownershipAvailable({ symbol: "SOLUSD", originating_order_id: "cg-1" })).toBe(true);
+  });
+
+  it("requires every expected leg to be filled before close", () => {
+    const intent = recordIntent("cg-1", "LONG", 1, 120);
+    expect(canMarkClosed({ expectedLegs: [], intents: [], ordersByClientId: {} }).reason).toBe("NO_EXPECTED_LEGS_NOT_PROOF_OF_FLAT");
+    expect(canMarkClosed({ expectedLegs: ["LONG"], intents: [intent], ordersByClientId: { [intent.clientOrderId]: { state: "open", size: 1, unfilled_size: 1 } } }).ok).toBe(false);
+    expect(canMarkClosed({ expectedLegs: ["LONG"], intents: [intent], ordersByClientId: { [intent.clientOrderId]: { state: "closed", size: 1, unfilled_size: 0 } } }).ok).toBe(true);
+  });
+});

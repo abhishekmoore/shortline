@@ -7,7 +7,7 @@ import { Cycle, entryAccepted, hedgeCrossed, hedgeIsVerified, markPriceSide } fr
 import { applyFill, canOpenAnother, createCycle, manageCycle } from "./lifecycle.js";
 import { submitOwnedOrder } from "./exchange.js";
 import { isNextFinalizedCandle, sizeOrder, hedgeVerifiedLegs, confirmedLegs, existingExit, submitExitLeg, exposureFlat, exitClientId } from "./execution.js";
-import { recordIntent, retryIsSafe, statusFromOrder, ownedByCycle } from "./exit.js";
+import { recordIntent, retryIsSafe, statusFromOrder, ownedByCycle, canMarkClosed, ownershipAvailable } from "./exit.js";
 import { candleguardConfig as cfg } from "./config.js";
 
 export class CandleguardEngine {
@@ -149,8 +149,27 @@ async boot() {
             intent.status = submitted.submitted ? "EXIT_SUBMITTED" : "EXIT_INTENT_RECORDED";
           }
         }
-        const ownedFlat = confirmedLegs(this.active.symbol, owned).length === 0 && (this.active.exitIntents || []).every((intent: any) => intent.status === "EXIT_FILLED" || intent.status === "EXIT_RECONCILED");
-        if (ownedFlat) this.active.state = "CLOSED";
+        const ordersByClientId: Record<string, any> = {};
+        for (const intent of this.active.exitIntents || []) {
+          const order = await this.client.getOrder?.(intent.clientOrderId);
+          ordersByClientId[intent.clientOrderId] = order || null;
+          intent.status = statusFromOrder(order || null);
+          if (intent.status === "EXIT_PARTIAL" || intent.status === "EXIT_REJECTED") {
+            const retry = retryIsSafe(intent, order || null);
+            if (retry.safe) {
+              const next = recordIntent(this.active.id, intent.side, Math.max(0, intent.remaining - Number(order?.size || 0) + Number(order?.unfilled_size || 0)), this.active.exitTriggerCandle, (intent.attempt || 0) + 1);
+              next.status = "EXIT_INTENT_RECORDED";
+              this.active.exitIntents.push(next);
+            }
+          }
+        }
+        const expected = Array.from(new Set((this.active.exitIntents || []).map((intent: any) => intent.side)));
+        const closed = canMarkClosed({ expectedLegs: expected, intents: this.active.exitIntents || [], ordersByClientId });
+        if (closed.ok) this.active.state = "CLOSED";
+        else if (!positions.every((p: any) => !p || ownershipAvailable(p) || p.symbol !== this.active!.symbol)) {
+          this.reconciliation = "REQUIRED";
+          this.lastError = "POSITION_OWNERSHIP_METADATA_MISSING";
+        }
       }
       this.store.saveCycle(this.active);
       return;
