@@ -10,6 +10,7 @@ import { selectFuturesWallet } from "./delta/wallet.js";
 import { PositionManager, evaluateProtection } from "./position/manager.js";
 import { DatabaseManager } from "./db/schema.js";
 import { getActivity } from "./activity.js";
+import { attributeBotOrders, groupBotOrders, summarize } from "./history/orders.js";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -205,6 +206,56 @@ app.post("/admin/emergency-close", requireAuth, async (req, res) => {
   }
   const result = await positions.emergencyClose(symbol);
   res.json(result);
+});
+
+app.get("/admin/order-history", requireAuth, (req, res) => {
+  const page = Math.max(1, parseInt(String(req.query.page || "1"), 10) || 1);
+  const pageSize = Math.min(50, Math.max(1, parseInt(String(req.query.pageSize || "20"), 10) || 20));
+  const symbol = String(req.query.symbol || "").toUpperCase();
+  const side = String(req.query.side || "").toUpperCase();
+  const status = String(req.query.status || "").toUpperCase();
+  const q = String(req.query.q || "").toLowerCase();
+  const rows = db.db.prepare(`SELECT * FROM bot_order_history ORDER BY timestamp DESC`).all() as any[];
+  const orders = rows.map((r) => ({
+    positionId: r.position_id, exchangeOrderId: r.exchange_order_id, symbol: r.symbol, side: r.side,
+    orderType: r.order_type, role: r.role, timestamp: r.timestamp, executionPrice: r.execution_price,
+    quantity: r.quantity, filledQuantity: r.filled_quantity, remainingQuantity: r.remaining_quantity,
+    stopLoss: r.stop_loss, takeProfit: r.take_profit, fees: r.fees, status: r.status, source: r.source, strategy: r.strategy,
+  })).filter((o) => (!symbol || o.symbol === symbol) && (!side || o.side === side) && (!status || o.status === status) && (!q || `${o.exchangeOrderId} ${o.positionId}`.toLowerCase().includes(q)));
+  const groups = groupBotOrders(orders);
+  const start = (page - 1) * pageSize;
+  res.json({
+    summary: summarize(groups),
+    page, pageSize, total: groups.length,
+    groups: groups.slice(start, start + pageSize),
+    syncedAt: db.db.prepare(`SELECT MAX(synced_at) as syncedAt FROM bot_order_history`).get()?.syncedAt || null,
+  });
+});
+
+app.post("/admin/order-history/sync", requireAuth, async (_req, res) => {
+  try {
+    const raw = await delta.getOrderHistory(100);
+    const bot = attributeBotOrders(raw);
+    const upsert = db.db.prepare(`
+      INSERT INTO bot_order_history (
+        exchange_order_id, position_id, symbol, side, order_type, role, timestamp, execution_price,
+        quantity, filled_quantity, remaining_quantity, stop_loss, take_profit, fees, status, source, strategy, raw_json, synced_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(exchange_order_id) DO UPDATE SET
+        status=excluded.status,
+        filled_quantity=COALESCE(excluded.filled_quantity, bot_order_history.filled_quantity),
+        remaining_quantity=COALESCE(excluded.remaining_quantity, bot_order_history.remaining_quantity),
+        execution_price=COALESCE(excluded.execution_price, bot_order_history.execution_price),
+        fees=COALESCE(excluded.fees, bot_order_history.fees),
+        timestamp=COALESCE(excluded.timestamp, bot_order_history.timestamp),
+        synced_at=CURRENT_TIMESTAMP
+    `);
+    const tx = db.db.transaction((items: typeof bot) => { for (const o of items) upsert.run(o.exchangeOrderId, o.positionId, o.symbol, o.side, o.orderType, o.role, o.timestamp, o.executionPrice, o.quantity, o.filledQuantity, o.remainingQuantity, o.stopLoss, o.takeProfit, o.fees, o.status, o.source, o.strategy, null); });
+    tx(bot);
+    res.json({ ok: true, imported: bot.length, syncedAt: new Date().toISOString() });
+  } catch (e: any) {
+    res.status(502).json({ ok: false, error: e.message || "history_sync_failed" });
+  }
 });
 
 app.listen(config.APP_PORT, () => {
