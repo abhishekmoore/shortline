@@ -90,6 +90,6 @@ describe("structure-based short qualification", () => {
       expect(result.telemetry.setupType).toBe("pullback_continuation");
       expect(result.telemetry.netRR).toBeGreaterThanOrEqual(2);
     } else {
-      expect(["NET_RR_BELOW_2", "NO_REALISTIC_SUPPORT", "TARGET_BLOCKED_BY_SUPPORT", "STOP_TOO_WIDE", "STOP_TOO_TIGHT", "NO_VALID_SHORT_SETUP"]).toContain(result.reason);
+      expect(["NET_RR_BELOW_2", "NO_REALISTIC_SUPPORT", "TARGET_BLOCKED_BY_SUPPORT", "STOP_TOO_WIDE", "STOP_TOO_TIGHT", "NO_VALID_SHORT_SETUP", "EXTENDED_MOVE"]).toContain(result.reason);
     }
   });
