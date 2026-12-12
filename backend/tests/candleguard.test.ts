@@ -185,3 +185,22 @@ describe("CANDLEGUARD sequence gaps", () => {
     expect(last.get("SOLUSD")).toBe(0);
   });
 });
+describe("CANDLEGUARD raw response order", () => {
+  it("rejects an out-of-order response that sorting would make valid", async () => {
+    const last = new Map<string, number>();
+    const ordered = [{ time: 0, open: 1, high: 2, low: 0.5, close: 1 }, { time: 60, open: 1, high: 2, low: 0.5, close: 1.1 }];
+    const reversed = [...ordered].reverse();
+    const result = await scanOnce({
+      symbols: ["SOLUSD", "AVAXUSD"],
+      nowSec: 180,
+      lastProcessed: last,
+      maxActiveCycles: 1,
+      activeCount: 0,
+      getCandles: async (symbol) => symbol === "SOLUSD" ? reversed : ordered,
+      persist: () => ({ inserted: true, processed: true }),
+    });
+    expect(result.results.find((r) => r.symbol === "SOLUSD")?.reason).toBe("INVALID_RAW_CANDLES");
+    expect(result.results.find((r) => r.symbol === "AVAXUSD")?.reason).toBe("FIRST_START_BASELINE");
+    expect(last.has("SOLUSD")).toBe(false);
+  });
+});

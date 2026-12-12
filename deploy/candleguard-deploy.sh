@@ -98,12 +98,12 @@ RELEASE="$RELEASES/${SHA}-${STAMP}"
 if [[ -e "$RELEASE" ]]; then rollback "release already exists: $RELEASE"; fi
 sudo mv "$STAGE" "$RELEASE"
 sudo ln -sfn "$RELEASE" "$APP"
-if [[ -d "$UI" ]]; then sudo cp -a "$UI" "$UI_BACKUP"; fi
 sudo rm -rf "$UI_STAGE"
 sudo cp -a "$RELEASE/frontend" "$UI_STAGE"
+test -f "$UI_STAGE/index.html" || rollback "staged frontend index missing"
 sudo chown -R www-data:www-data "$UI_STAGE" || sudo chown -R deploy:deploy "$UI_STAGE"
-sudo rm -rf "$UI"
-sudo mv "$UI_STAGE" "$UI"
+if [[ -d "$UI" ]]; then sudo mv "$UI" "$UI_BACKUP"; fi
+sudo mv "$UI_STAGE" "$UI" || rollback "frontend publish failed"
 
 sudo tee /etc/systemd/system/candleguard.service >/dev/null << 'UNITEOF'
 [Unit]
@@ -148,7 +148,7 @@ block = """  location /candleguard/ {
   }
 
   location /candleguard-ui/ {
-    alias /opt/candleguard/app/frontend/;
+    alias /var/www/candleguard-ui/;
     index index.html;
     try_files $uri $uri/ /candleguard-ui/index.html;
   }

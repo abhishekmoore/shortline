@@ -12,6 +12,18 @@ export function hasContinuity(last: number, pending: { time: number }[]) {
   return true;
 }
 
+export function rawOrderValid(candles: any[]) {
+  let previous = -Infinity;
+  const seen = new Set<number>();
+  for (const candle of candles) {
+    const time = Number(candle?.time);
+    if (!Number.isFinite(time) || seen.has(time) || time <= previous) return false;
+    seen.add(time);
+    previous = time;
+  }
+  return true;
+}
+
 export function finalizedCandles(candles: any[], nowSec: number, timeframeSec = 60) {
   return (Array.isArray(candles) ? candles : [])
     .filter((c) => Number.isFinite(Number(c?.time)) && Number(c.time) + timeframeSec <= nowSec)
@@ -36,7 +48,11 @@ export async function scanOnce(input: {
   for (const symbol of input.symbols) {
     try {
       const raw = await input.getCandles(symbol);
-      if (!Array.isArray(raw)) throw new Error("INVALID_CANDLE_RESPONSE");
+      if (!Array.isArray(raw) || !rawOrderValid(raw)) {
+        failed += 1;
+        results.push({ symbol, accepted: false, reason: "INVALID_RAW_CANDLES", retrieved: false });
+        continue;
+      }
       retrieved += 1;
       if (raw.length < 2) {
         results.push({ symbol, accepted: false, reason: "INSUFFICIENT_HISTORY", retrieved: true });
