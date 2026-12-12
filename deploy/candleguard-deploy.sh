@@ -1,40 +1,56 @@
 #!/usr/bin/env bash
-# Isolated CANDLEGUARD install. Never replaces or restarts Shortline.
+# Isolated CANDLEGUARD deploy. Never touches or restarts Shortline.
 set -euo pipefail
 
 SHA="${DEPLOY_SHA:?DEPLOY_SHA required}"
-APP="/opt/candleguard/app"
-ENV_FILE="/opt/candleguard/.env"
-DATA="/opt/candleguard/data"
-UNIT_SRC="/tmp/candleguard.service"
-NGINX_SNIPPET="/tmp/nginx-candleguard.conf"
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "ERROR: DEPLOY_SHA must be 40 hex characters"; exit 1; }
 
-echo "=== CANDLEGUARD ISOLATED AUDIT ==="
-echo "SHA: $SHA"
+ROOT="/opt/candleguard"
+APP="$ROOT/app"
+RELEASES="$ROOT/releases"
+ENV_FILE="$ROOT/.env"
+DATA="$ROOT/data"
+SITE="/etc/nginx/sites-available/shortline"
+UNIT_DST="/etc/systemd/system/candleguard.service"
+STAMP="$(date -u +%Y%m%d%H%M%S)"
+STAGE="$ROOT/staging-$STAMP"
+SRC="/tmp/candleguard-src-$STAMP"
+
+echo "=== PREFLIGHT ==="
+echo "Requested SHA: $SHA"
 echo "shortline-new -> $(readlink -f /opt/shortline-new 2>/dev/null || echo missing)"
-echo "shortline-new active: $(systemctl is-active shortline-new 2>/dev/null || true)"
-echo "legacy shortline active: $(systemctl is-active shortline 2>/dev/null || true)"
+echo "shortline-new: $(systemctl is-active shortline-new 2>/dev/null || true)"
+echo "legacy shortline: $(systemctl is-active shortline 2>/dev/null || true)"
 echo "--- Shortline health before ---"
 curl -fsS http://127.0.0.1:8081/health || curl -fsS http://127.0.0.1:8080/health || echo "shortline health unavailable"
 echo
 echo "--- ports ---"
 ss -lnt | grep -E ':8080|:8081|:8082' || true
-echo "--- disk/mem ---"
 df -h /opt
-free -h
-echo "--- candleguard dir ---"
-ls -ld /opt/candleguard /opt/candleguard/data /opt/candleguard/.env 2>/dev/null || echo "candleguard path not fully present"
-echo "id: $(id)"
+echo "--- nginx site ---"
+ls -l "$SITE" 2>/dev/null || echo "site missing"
+echo "--- candleguard ---"
+ls -ld "$ROOT" "$APP" "$DATA" "$ENV_FILE" 2>/dev/null || echo "candleguard path not fully present"
 
 if ! sudo -n true 2>/dev/null; then
-  echo "ERROR: isolated install needs passwordless root for systemd and nginx."
-  echo "Shortline was not modified. Stopping before any install."
+  echo "ERROR: passwordless root is required for systemd and nginx."
+  echo "Shortline was not modified."
   exit 2
 fi
 
-echo "=== INSTALL ==="
-sudo mkdir -p "$APP" "$DATA" /opt/candleguard
-sudo chown -R deploy:deploy /opt/candleguard
+echo "=== BUILD $SHA ==="
+rm -rf "$SRC"
+git init "$SRC"
+git -C "$SRC" remote add origin https://github.com/abhishekmoore/shortline.git
+git -C "$SRC" fetch --depth 1 origin "$SHA"
+git -C "$SRC" checkout --detach FETCH_HEAD
+ACTUAL="$(git -C "$SRC" rev-parse HEAD)"
+[[ "$ACTUAL" == "$SHA" ]] || { echo "ERROR: fetched $ACTUAL, expected $SHA"; exit 1; }
+cd "$SRC/backend"
+npm ci
+npm run build
+
+sudo install -d -o deploy -g deploy -m 0750 "$ROOT" "$RELEASES" "$DATA"
 if [[ ! -f "$ENV_FILE" ]]; then
   sudo tee "$ENV_FILE" >/dev/null << 'ENVEOF'
 SHYTOON_SUBACCOUNT_DELTA_ID=
@@ -49,44 +65,99 @@ CANDLEGUARD_DATABASE_PATH=/opt/candleguard/data/candleguard.db
 ENVEOF
   sudo chown deploy:deploy "$ENV_FILE"
   sudo chmod 600 "$ENV_FILE"
-  echo "Created placeholder env. Live orders false. Credentials empty."
+  echo "Created placeholder env. Live orders false."
 else
-  echo "Existing env preserved. Live-order flag not changed."
+  echo "Existing env preserved."
+fi
+if sudo grep -q '^CANDLEGUARD_LIVE_ORDERS=true$' "$ENV_FILE"; then
+  echo "ERROR: live orders are enabled. Refusing deploy."
+  exit 1
 fi
 
-rm -rf /tmp/candleguard-src
-git clone --depth 1 --branch feature/candleguard-1m https://github.com/abhishekmoore/shortline.git /tmp/candleguard-src
-cd /tmp/candleguard-src
-git fetch --depth 1 origin "$SHA"
-git checkout "$SHA"
-cd backend
-npm ci
-npm run build
-rm -rf "$APP"
-mkdir -p "$APP"
-cp -a /tmp/candleguard-src/backend "$APP/backend"
-cp -a /tmp/candleguard-src/deploy "$APP/deploy"
+sudo install -d -o deploy -g deploy "$STAGE"
+sudo cp -a "$SRC/backend" "$STAGE/backend"
+sudo chown -R deploy:deploy "$STAGE"
+RELEASE="$RELEASES/$SHA"
+if [[ ! -d "$RELEASE" ]]; then
+  sudo mv "$STAGE" "$RELEASE"
+else
+  sudo rm -rf "$STAGE"
+fi
+if [[ -d "$APP" && ! -L "$APP" ]]; then
+  sudo mv "$APP" "$ROOT/app.previous-$STAMP"
+  echo "Preserved previous app at $ROOT/app.previous-$STAMP"
+fi
+sudo ln -sfn "$RELEASE" "$APP"
 
-sudo cp "$UNIT_SRC" /etc/systemd/system/candleguard.service
+sudo tee "$UNIT_DST" >/dev/null << 'UNITEOF'
+[Unit]
+Description=CANDLEGUARD 1M Trading Engine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=deploy
+Group=deploy
+WorkingDirectory=/opt/candleguard/app/backend
+EnvironmentFile=/opt/candleguard/.env
+ExecStart=/usr/bin/node dist/candleguard/main.js
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=60
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
 sudo systemctl daemon-reload
 sudo systemctl enable candleguard
 sudo systemctl restart candleguard
-sleep 3
-echo "candleguard active: $(systemctl is-active candleguard || true)"
 
-if ! grep -q "location /candleguard/" /etc/nginx/sites-enabled/* /etc/nginx/conf.d/* /etc/nginx/nginx.conf 2>/dev/null; then
-  echo "Nginx snippet is present at $NGINX_SNIPPET. Manual include still required if no writable site file is detected."
+SITE_BACKUP="/root/shortline.nginx.$STAMP"
+sudo cp -a "$SITE" "$SITE_BACKUP"
+if ! sudo grep -q 'location /candleguard/' "$SITE"; then
+  sudo python3 - << 'PY'
+from pathlib import Path
+p = Path("/etc/nginx/sites-available/shortline")
+text = p.read_text()
+block = """  location /candleguard/ {
+    proxy_pass http://127.0.0.1:8082;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+
+"""
+needle = "  location / {\n"
+if text.count(needle) != 1:
+    raise SystemExit("ERROR: expected exactly one SPA location")
+p.write_text(text.replace(needle, block + needle, 1))
+PY
 fi
-sudo nginx -t
-sudo systemctl reload nginx || echo "nginx reload skipped"
+if ! sudo nginx -t; then
+  sudo cp -a "$SITE_BACKUP" "$SITE"
+  echo "ERROR: nginx -t failed. Site restored. Nginx not reloaded."
+  exit 1
+fi
+sudo systemctl reload nginx
 
-echo "=== VERIFY ==="
+echo "=== POSTFLIGHT ==="
+sleep 3
+echo "candleguard: $(systemctl is-active candleguard || true)"
 ss -lnt | grep ':8082' || echo "8082 not listening"
 curl -fsS http://127.0.0.1:8082/candleguard/health || echo "local health failed"
 echo
-echo "--- Shortline health after ---"
+curl -fsS http://127.0.0.1/candleguard/health || echo "proxy health failed"
+echo
+echo "live orders line present: $(sudo grep -c '^CANDLEGUARD_LIVE_ORDERS=false$' "$ENV_FILE" || true)"
+echo "database path configured: $(sudo grep -c '^CANDLEGUARD_DATABASE_PATH=/opt/candleguard/data/candleguard.db$' "$ENV_FILE" || true)"
+echo "--- Shortline after ---"
+echo "shortline-new: $(systemctl is-active shortline-new 2>/dev/null || true)"
+echo "legacy shortline: $(systemctl is-active shortline 2>/dev/null || true)"
 curl -fsS http://127.0.0.1:8081/health || curl -fsS http://127.0.0.1:8080/health || echo "shortline health unavailable"
 echo
-echo "shortline-new active after: $(systemctl is-active shortline-new 2>/dev/null || true)"
-echo "legacy shortline active after: $(systemctl is-active shortline 2>/dev/null || true)"
-echo "ISOLATED DEPLOY FINISHED"
+echo "ISOLATED CANDLEGUARD DEPLOY FINISHED"
