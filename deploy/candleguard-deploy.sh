@@ -139,7 +139,7 @@ from pathlib import Path
 p = Path("/etc/nginx/sites-available/shortline")
 text = p.read_text()
 block = """  location /candleguard/ {
-    proxy_pass http://127.0.0.1:8082;
+    proxy_pass http://127.0.0.1:8082/candleguard/;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;

@@ -55,8 +55,14 @@ export class CandleguardStore {
       .run({ ...cycle, payload: JSON.stringify(cycle) });
   }
   active() { return this.db.prepare(`SELECT * FROM cg_cycles WHERE state NOT IN ('CLOSED') ORDER BY updated_at DESC LIMIT 1`).get(); }
-  signals(limit = 100) { return this.db.prepare(`SELECT * FROM cg_signals ORDER BY id DESC LIMIT ?`).all(limit) ?? []; }
-  cycles(limit = 100) { return this.db.prepare(`SELECT id, symbol, direction, state, entry_price, hedge_price, entry_qty, hedge_qty, updated_at FROM cg_cycles ORDER BY updated_at DESC LIMIT ?`).all(limit) ?? []; }
+  signals(limit = 100) {
+    try { return this.db.prepare(`SELECT * FROM cg_signals ORDER BY id DESC LIMIT ?`).all(limit) ?? []; }
+    catch { return []; }
+  }
+  cycles(limit = 100) {
+    try { return this.db.prepare(`SELECT * FROM cg_cycles ORDER BY updated_at DESC LIMIT ?`).all(limit) ?? []; }
+    catch { return this.db.prepare(`SELECT * FROM cg_cycles LIMIT ?`).all(limit) ?? []; }
+  }
   recordSignal(row: any) { this.persistSignal(row); }
   persistSignal(row: any): { inserted: boolean; processed: boolean } {
     const tx = this.db.transaction(() => {

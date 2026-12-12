@@ -6,19 +6,29 @@ export default function Candleguard() {
   const [cycles, setCycles] = useState<any[]>([]);
   const [error, setError] = useState("");
 
+  async function readList(paths: string[], key: string) {
+    let last = "unavailable";
+    for (const path of paths) {
+      const res = await fetch(path);
+      const text = await res.text();
+      if (!text.trim()) continue;
+      const body = JSON.parse(text);
+      const rows = Array.isArray(body) ? body : body[key];
+      if (res.ok && Array.isArray(rows)) return rows;
+      last = body.error || `${key}_failed`;
+    }
+    throw new Error(last);
+  }
+
   async function load() {
     try {
       const h = await fetch("/candleguard/health");
       if (!h.ok) throw new Error("candleguard_unavailable");
       setHealth(await h.json());
-      const s = await fetch("/candleguard/signals");
-      const sj = s.ok ? await s.json() : { signals: [] };
-      if (!s.ok) throw new Error(sj.error || "signals_failed");
-      setSignals(Array.isArray(sj.signals) ? sj.signals : []);
-      const c = await fetch("/candleguard/cycles");
-      const cj = c.ok ? await c.json() : { cycles: [] };
-      if (!c.ok) throw new Error(cj.error || "cycles_failed");
-      setCycles(Array.isArray(cj.cycles) ? cj.cycles : []);
+      const sj = await readList(["/candleguard/signals", "/signals"], "signals");
+      setSignals(sj);
+      const cj = await readList(["/candleguard/cycles", "/cycles"], "cycles");
+      setCycles(cj);
       setError("");
     } catch (e: any) { setError(e.message || "unavailable"); }
   }

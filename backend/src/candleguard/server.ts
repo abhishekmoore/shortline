@@ -5,7 +5,9 @@ import { CandleguardStore } from "./store.js";
 function sendArray(res: express.Response, key: string, load: () => any[]) {
   try {
     const rows = load();
-    res.json({ ok: true, [key]: Array.isArray(rows) ? rows : [], count: Array.isArray(rows) ? rows.length : 0 });
+    const list = Array.isArray(rows) ? rows : [];
+    res.set("Cache-Control", "no-store");
+    res.json({ ok: true, [key]: list, count: list.length });
   } catch (error: any) {
     res.status(500).json({ ok: false, [key]: [], count: 0, error: error?.message || "QUERY_FAILED" });
   }
@@ -19,17 +21,15 @@ export function createCandleguardApp(engine: CandleguardEngine, store: Candlegua
   const cycles = (_req: express.Request, res: express.Response) => {
     try {
       const rows = store.cycles();
-      res.json({ ok: true, active: engine.active, cycles: rows, count: rows.length });
+      res.set("Cache-Control", "no-store");
+      res.json({ ok: true, active: engine.active ?? null, cycles: rows, count: rows.length });
     } catch (error: any) {
       res.status(500).json({ ok: false, active: null, cycles: [], count: 0, error: error?.message || "QUERY_FAILED" });
     }
   };
-  for (const prefix of ["", "/candleguard"]) {
-    app.get(`${prefix}/health`, health);
-    app.get(`${prefix}/status`, health);
-    app.get(`${prefix}/signals`, signals);
-    app.get(`${prefix}/cycles`, cycles);
-  }
+  for (const path of ["/health", "/candleguard/health", "/status", "/candleguard/status"]) app.get(path, health);
+  for (const path of ["/signals", "/candleguard/signals"]) app.get(path, signals);
+  for (const path of ["/cycles", "/candleguard/cycles"]) app.get(path, cycles);
   app.post("/candleguard/start", async (_req, res) => res.json(await engine.start()));
   app.post("/candleguard/stop", (_req, res) => res.json(engine.stop()));
   app.post("/candleguard/resume", async (_req, res) => res.json(await engine.resume()));
