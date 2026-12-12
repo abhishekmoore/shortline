@@ -78,6 +78,29 @@ export class DatabaseManager {
         username TEXT NOT NULL,
         expires INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS bot_order_history (
+        exchange_order_id TEXT PRIMARY KEY,
+        position_id TEXT NOT NULL,
+        symbol TEXT,
+        side TEXT,
+        order_type TEXT,
+        role TEXT,
+        timestamp TEXT,
+        execution_price REAL,
+        quantity REAL,
+        filled_quantity REAL,
+        remaining_quantity REAL,
+        stop_loss REAL,
+        take_profit REAL,
+        fees REAL,
+        status TEXT,
+        source TEXT NOT NULL DEFAULT 'SHORTLINE BOT',
+        strategy TEXT,
+        raw_json TEXT,
+        synced_at TEXT DEFAULT CURRENT_TIMESTAMP
+      );
+
       INSERT OR IGNORE INTO position_lock (id, locked) VALUES (1, 0);
     `);
     const cols = this.db.prepare(`PRAGMA table_info(position_lock)`).all() as { name: string }[];
