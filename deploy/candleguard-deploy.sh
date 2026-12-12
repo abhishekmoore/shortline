@@ -128,14 +128,26 @@ UNITEOF
 sudo systemctl daemon-reload
 sudo systemctl enable candleguard
 sudo systemctl restart candleguard || rollback "candleguard restart failed"
-ss -lnt | grep -q ':8082' || rollback "port 8082 not listening"
-curl -fsS http://127.0.0.1:8082/candleguard/health >/dev/null || rollback "local health failed"
+ready=0
+for i in $(seq 1 30); do
+  if ss -lnt | grep -q ':8082' && curl -fsS http://127.0.0.1:8082/candleguard/health >/dev/null; then
+    ready=1
+    echo "candleguard ready after ${i}s"
+    break
+  fi
+  echo "waiting for 8082 and /candleguard/health ($i/30)"
+  sleep 1
+done
+if [[ "$ready" != "1" ]]; then
+  journalctl -u candleguard -n 40 --no-pager || true
+  rollback "port 8082 or local health not ready within 30s"
+fi
 
 sudo cp -a "$SITE" "$SITE_BACKUP"
-if ! sudo grep -q 'location /candleguard/' "$SITE"; then
-  NGINX_CHANGED=1
-  sudo python3 - << 'PY' || rollback "nginx insertion failed"
+NGINX_CHANGED=1
+sudo python3 - << 'PY' || rollback "nginx update failed"
 from pathlib import Path
+import re
 p = Path("/etc/nginx/sites-available/shortline")
 text = p.read_text()
 block = """  location /candleguard/ {
@@ -154,12 +166,13 @@ block = """  location /candleguard/ {
   }
 
 """
+text = re.sub(r"\n?  location /candleguard/ \{.*?\n  \}\n", "\n", text, count=1, flags=re.S)
+text = re.sub(r"\n?  location /candleguard-ui/ \{.*?\n  \}\n", "\n", text, count=1, flags=re.S)
 needle = "  location / {\n"
 if text.count(needle) != 1:
     raise SystemExit("expected exactly one SPA location")
 p.write_text(text.replace(needle, block + needle, 1))
 PY
-fi
 sudo nginx -t || rollback "nginx -t failed"
 sudo systemctl reload nginx || rollback "nginx reload failed"
 curl -fsS http://127.0.0.1/candleguard/health >/dev/null || rollback "proxy health failed"

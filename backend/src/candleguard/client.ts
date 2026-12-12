@@ -27,10 +27,14 @@ export class CandleguardClient {
 
   getProfile() { return this.request("GET", "/v2/profile"); }
   getProducts() { return this.request("GET", "/v2/products"); }
-  getCandles(symbol: string, resolution = "1m", nowSec = Math.floor(Date.now() / 1000)) {
+  async getCandles(symbol: string, resolution = "1m", nowSec = Math.floor(Date.now() / 1000)) {
     const end = String(nowSec);
     const start = String(nowSec - 60 * 200);
-    return this.request("GET", "/v2/history/candles", undefined, { symbol, resolution, start, end });
+    const result = await this.request("GET", "/v2/history/candles", undefined, { symbol, resolution, start, end });
+    if (Array.isArray(result)) return result;
+    if (Array.isArray(result?.candles)) return result.candles;
+    if (Array.isArray(result?.result)) return result.result;
+    throw new Error("CANDLE_RESPONSE_NOT_ARRAY");
   }
   getOrderHistory() { return this.request("GET", "/v2/orders/history"); }
   getFills() { return this.request("GET", "/v2/fills"); }
