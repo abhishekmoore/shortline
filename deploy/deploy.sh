@@ -40,10 +40,8 @@ fi
 
 echo "Deploying SHA: $DEPLOY_SHA"
 
-if systemctl is-active --quiet shortline 2>/dev/null; then
-  echo "ERROR: Old service 'shortline' is active. Stop it before deploying the new service."
-  exit 1
-fi
+# Keep the legacy shortline service running.
+# The new service runs independently on port 8081.
 
 if [[ ! -f /etc/systemd/system/shortline-new.service ]]; then
   echo "ERROR: shortline-new.service not installed. Run bootstrap once as root first."
@@ -142,7 +140,7 @@ sleep 4
 if ! sudo /usr/bin/systemctl is-active --quiet shortline-new; then
   restart_ok=false
 fi
-if ! curl -fsS http://127.0.0.1:8080/health >/dev/null; then
+if ! curl -fsS http://127.0.0.1:8081/health >/dev/null; then
   restart_ok=false
 fi
 
@@ -153,7 +151,7 @@ if [[ "$restart_ok" != true ]]; then
     if mv "$PREVIOUS" "$CURRENT"; then
       if sudo /usr/bin/systemctl restart shortline-new; then
         sleep 4
-        if sudo /usr/bin/systemctl is-active --quiet shortline-new && curl -fsS http://127.0.0.1:8080/health >/dev/null; then
+        if sudo /usr/bin/systemctl is-active --quiet shortline-new && curl -fsS http://127.0.0.1:8081/health >/dev/null; then
           echo "ROLLBACK SUCCESS: previous release restored and healthy at $APP_DIR"
         else
           echo "ROLLBACK FAILED: previous release restored at $CURRENT but service or health check failed"
