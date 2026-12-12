@@ -189,18 +189,31 @@ describe("CANDLEGUARD raw response order", () => {
   it("rejects an out-of-order response that sorting would make valid", async () => {
     const last = new Map<string, number>();
     const ordered = [{ time: 0, open: 1, high: 2, low: 0.5, close: 1 }, { time: 60, open: 1, high: 2, low: 0.5, close: 1.1 }];
-    const reversed = [...ordered].reverse();
+    const mixed = [ordered[1], ordered[0], { ...ordered[0], time: 120 }];
     const result = await scanOnce({
       symbols: ["SOLUSD", "AVAXUSD"],
       nowSec: 180,
       lastProcessed: last,
       maxActiveCycles: 1,
       activeCount: 0,
-      getCandles: async (symbol) => symbol === "SOLUSD" ? reversed : ordered,
+      getCandles: async (symbol) => symbol === "SOLUSD" ? mixed : ordered,
       persist: () => ({ inserted: true, processed: true }),
     });
-    expect(result.results.find((r) => r.symbol === "SOLUSD")?.reason).toBe("INVALID_RAW_CANDLES");
+    expect(result.results.find((r) => r.symbol === "SOLUSD")?.reason).toBe("CANDLE_ORDER_INVALID");
     expect(result.results.find((r) => r.symbol === "AVAXUSD")?.reason).toBe("FIRST_START_BASELINE");
     expect(last.has("SOLUSD")).toBe(false);
+  });
+});
+import { normalizeCandles, candleValid } from "../src/candleguard/candles.js";
+
+describe("CANDLEGUARD candle integrity", () => {
+  it("accepts ascending and descending and rejects mixed or invalid OHLC", () => {
+    const asc = [{ time: 0, open: 1, high: 2, low: 0.5, close: 1.2 }, { time: 60, open: 1.2, high: 2, low: 1, close: 1.1 }];
+    const desc = [...asc].reverse();
+    expect(normalizeCandles(asc, 180).ok).toBe(true);
+    expect(normalizeCandles(desc, 180).ok).toBe(true);
+    expect(normalizeCandles([asc[1], asc[0], { ...asc[0], time: 120 }], 200).reason).toBe("CANDLE_ORDER_INVALID");
+    expect(candleValid({ time: 0, open: 5, high: 4, low: 1, close: 2 })).toBe(false);
+    expect(normalizeCandles([{ ...asc[0], finalized: false }], 180).reason).toBe("UNFINALIZED_CANDLE");
   });
 });

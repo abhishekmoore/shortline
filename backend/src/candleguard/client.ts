@@ -27,7 +27,13 @@ export class CandleguardClient {
 
   getProfile() { return this.request("GET", "/v2/profile"); }
   getProducts() { return this.request("GET", "/v2/products"); }
-  getCandles(symbol: string, resolution = "1m") { return this.request("GET", "/v2/history/candles", undefined, { symbol, resolution }); }
+  getCandles(symbol: string, resolution = "1m", nowSec = Math.floor(Date.now() / 1000)) {
+    const end = String(nowSec);
+    const start = String(nowSec - 60 * 200);
+    return this.request("GET", "/v2/history/candles", undefined, { symbol, resolution, start, end });
+  }
+  getOrderHistory() { return this.request("GET", "/v2/orders/history"); }
+  getFills() { return this.request("GET", "/v2/fills"); }
   getPositions() { return this.request("GET", "/v2/positions/margined"); }
   getOpenOrders() { return this.request("GET", "/v2/orders", undefined, { state: "open" }); }
 
@@ -40,6 +46,6 @@ export class CandleguardClient {
   }
 
   async hedgeCapability(): Promise<{ verified: boolean; reason: string }> {
-    return { verified: false, reason: "HEDGE_MODE_UNVERIFIED_NO_ORDER_PROBE" };
+    return { verified: false, reason: "HEDGE_MODE_UNVERIFIED" };
   }
 }

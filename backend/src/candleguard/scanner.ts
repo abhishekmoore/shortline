@@ -1,4 +1,5 @@
 import { heikinAshi } from "./heikinAshi.js";
+import { normalizeCandles } from "./candles.js";
 
 export function hasContinuity(last: number, pending: { time: number }[]) {
   let expected = last + 60;
@@ -48,17 +49,18 @@ export async function scanOnce(input: {
   for (const symbol of input.symbols) {
     try {
       const raw = await input.getCandles(symbol);
-      if (!Array.isArray(raw) || !rawOrderValid(raw)) {
+      const normalized = normalizeCandles(raw, input.nowSec);
+      if (!normalized.ok) {
         failed += 1;
-        results.push({ symbol, accepted: false, reason: "INVALID_RAW_CANDLES", retrieved: false });
+        results.push({ symbol, accepted: false, reason: normalized.reason, retrieved: false });
         continue;
       }
       retrieved += 1;
-      if (raw.length < 2) {
+      if (normalized.candles.length < 2) {
         results.push({ symbol, accepted: false, reason: "INSUFFICIENT_HISTORY", retrieved: true });
         continue;
       }
-      const closed = finalizedCandles(raw, input.nowSec);
+      const closed = normalized.candles;
       if (!closed.length) {
         results.push({ symbol, accepted: false, reason: "NO_FINALIZED_CANDLE", retrieved: true });
         continue;
