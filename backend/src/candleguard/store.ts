@@ -55,13 +55,13 @@ export class CandleguardStore {
       .run({ ...cycle, payload: JSON.stringify(cycle) });
   }
   active() { return this.db.prepare(`SELECT * FROM cg_cycles WHERE state NOT IN ('CLOSED') ORDER BY updated_at DESC LIMIT 1`).get(); }
+  // Query errors are intentionally not swallowed: the API layer turns them into a 500 with the
+  // error message, so a broken database can never masquerade as "no data yet".
   signals(limit = 100) {
-    try { return this.db.prepare(`SELECT * FROM cg_signals ORDER BY id DESC LIMIT ?`).all(limit) ?? []; }
-    catch { return []; }
+    return this.db.prepare(`SELECT * FROM cg_signals ORDER BY id DESC LIMIT ?`).all(limit) ?? [];
   }
   cycles(limit = 100) {
-    try { return this.db.prepare(`SELECT * FROM cg_cycles ORDER BY updated_at DESC LIMIT ?`).all(limit) ?? []; }
-    catch { return this.db.prepare(`SELECT * FROM cg_cycles LIMIT ?`).all(limit) ?? []; }
+    return this.db.prepare(`SELECT * FROM cg_cycles ORDER BY updated_at DESC LIMIT ?`).all(limit) ?? [];
   }
   recordSignal(row: any) { this.persistSignal(row); }
   persistSignal(row: any): { inserted: boolean; processed: boolean } {

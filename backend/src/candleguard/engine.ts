@@ -3,6 +3,7 @@ import { CandleguardStore } from "./store.js";
 import { lastFinalizedSignal } from "./heikinAshi.js";
 import { scanOnce, freshness } from "./scanner.js";
 import { Cycle, entryAccepted, hedgeCrossed, hedgeIsVerified, markPriceSide } from "./strategy.js";
+import { getBuildInfo } from "./build.js";
 
 export class CandleguardEngine {
   state = "STOPPED";
@@ -26,6 +27,8 @@ export class CandleguardEngine {
   signalsGenerated = 0;
   signalsRejected = 0;
   lastPollAt: string | null = null;
+  lastScanFailures: { symbol: string; reason: string; error?: string }[] = [];
+  private lastScanLogKey = "";
   private timer: NodeJS.Timeout | null = null;
   private scanning = false;
   private lastProcessed = new Map<string, number>();
@@ -57,6 +60,8 @@ export class CandleguardEngine {
       candlesEvaluated: this.candlesEvaluated,
       signalsGenerated: this.signalsGenerated,
       signalsRejected: this.signalsRejected,
+      lastScanFailures: this.lastScanFailures,
+      build: getBuildInfo(),
     };
   }
 
@@ -109,6 +114,7 @@ export class CandleguardEngine {
       this.state = "RECONCILIATION_REQUIRED";
       this.entriesEnabled = false;
       this.lastError = e.message;
+      console.error(JSON.stringify({ evt: "candleguard_start_failed", error: e.message }));
       return { ok: false, error: e.message };
     }
   }
@@ -146,16 +152,27 @@ persist: (row) => this.store.persistSignal(row),
       this.marketDataState = freshness({ retrieved: scanned.retrieved, failed: scanned.failed, noNew: scanned.noNew, latestFinalized: scanned.latestFinalized, nowSec });
       this.marketFresh = this.marketDataState === "FRESH";
       if (scanned.latestFinalized) this.lastCandleTs = new Date(scanned.latestFinalized * 1000).toISOString();
+      this.lastScanFailures = scanned.results
+        .filter((r) => r.retrieved === false)
+        .slice(0, 5)
+        .map((r) => ({ symbol: r.symbol, reason: r.reason, error: r.error }));
       if (scanned.failed && scanned.retrieved === 0) this.lastError = scanned.results.find((r) => r.error)?.error || "MARKET_DATA_FAILED";
+      else if (!this.accountVerified) this.lastError = "ACCOUNT_UNVERIFIED";
       else if (!this.hedgeVerified) this.lastError = "HEDGE_MODE_UNVERIFIED_ENTRIES_BLOCKED";
       else if (!this.marketFresh) this.lastError = "MARKET_DATA_NOT_FRESH";
       else this.lastError = null;
-      this.entriesEnabled = this.hedgeVerified && this.reconciliation === "OK" && this.marketFresh && candleguardConfig.liveOrders;
+      this.entriesEnabled = this.accountVerified && this.hedgeVerified && this.reconciliation === "OK" && this.marketFresh && candleguardConfig.liveOrders;
+      const logKey = `${this.marketDataState}|${this.lastError}|${scanned.retrieved}|${scanned.failed}`;
+      if (logKey !== this.lastScanLogKey) {
+        this.lastScanLogKey = logKey;
+        console.log(JSON.stringify({ evt: "candleguard_scan", marketData: this.marketDataState, retrieved: scanned.retrieved, failed: scanned.failed, noNew: scanned.noNew, lastError: this.lastError, failures: this.lastScanFailures }));
+      }
     } catch (error: any) {
       this.entriesEnabled = false;
       this.marketFresh = false;
       this.marketDataState = "STALE";
       this.lastError = error?.message || "SCANNER_FAILED";
+      console.error(JSON.stringify({ evt: "candleguard_scan_error", error: this.lastError }));
     } finally {
       this.scanning = false;
     }
