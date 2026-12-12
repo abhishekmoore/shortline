@@ -14,6 +14,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
       - name: Connect to Tailscale
         uses: tailscale/github-action@v4
         with:
@@ -45,6 +47,10 @@ jobs:
           KEY: ${{ runner.temp }}/shortline_deploy_key
         run: |
           set -euo pipefail
+          if [[ ! "${{ github.sha }}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "ERROR: commit SHA must be exactly 40 hexadecimal characters"
+            exit 1
+          fi
           scp -i "$KEY" -P "$VPS_SSH_PORT" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
             deploy/candleguard-deploy.sh deploy/candleguard.service deploy/nginx-candleguard.conf \
             "$VPS_USER@$VPS_HOST:/tmp/"
