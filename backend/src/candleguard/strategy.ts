@@ -15,6 +15,8 @@ export interface Cycle {
   entryOrderId?: string | null;
   hedgeOrderId?: string | null;
   exitOrderIds?: string[];
+  exitTriggerCandle?: number | null;
+  exitIntents?: any[];
 }
 
 export function entryAccepted(direction: "LONG" | "SHORT", fill: number, referenceClose: number): boolean {

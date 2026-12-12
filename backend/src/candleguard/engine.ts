@@ -7,6 +7,7 @@ import { Cycle, entryAccepted, hedgeCrossed, hedgeIsVerified, markPriceSide } fr
 import { applyFill, canOpenAnother, createCycle, manageCycle } from "./lifecycle.js";
 import { submitOwnedOrder } from "./exchange.js";
 import { isNextFinalizedCandle, sizeOrder, hedgeVerifiedLegs, confirmedLegs, existingExit, submitExitLeg, exposureFlat, exitClientId } from "./execution.js";
+import { recordIntent, retryIsSafe, statusFromOrder, ownedByCycle } from "./exit.js";
 import { candleguardConfig as cfg } from "./config.js";
 
 export class CandleguardEngine {
@@ -129,18 +130,27 @@ async boot() {
         if (hedge.submitted) this.active.hedgeOrderId = hedge.order && hedge.order.id ? String(hedge.order.id) : null;
       }
       if (hedgeVerifiedLegs(this.active.entryQty || 0, normalized, this.active.symbol)) this.active.state = "HEDGED";
-      if ((this.active.state === "OPEN" || this.active.state === "HEDGED" || this.active.state === "EXITING") && nextFinalized) {
+      if ((this.active.state === "OPEN" || this.active.state === "HEDGED" || this.active.state === "EXITING") && nextFinalized && this.active.exitTriggerCandle !== (this.active.signalTime || 0) + 60) {
         this.active.state = "EXITING";
-        this.active.exitOrderIds = this.active.exitOrderIds || [];
-        const orders = await this.client.getOpenOrders?.() || [];
-        for (const leg of confirmedLegs(this.active.symbol, positions)) {
-          const clientId = exitClientId(this.active.id, leg.side);
-          if (existingExit(orders, clientId) || this.active.exitOrderIds.includes(clientId)) continue;
-          this.active.exitOrderIds.push(clientId);
+        this.active.exitTriggerCandle = (this.active.signalTime || 0) + 60;
+        this.active.exitIntents = this.active.exitIntents || [];
+        const owned = positions.filter((p: any) => ownedByCycle(p, this.active!));
+        for (const leg of confirmedLegs(this.active.symbol, owned)) {
+          if (this.active.exitIntents.some((intent: any) => intent.side === leg.side && intent.triggerCandle === this.active!.exitTriggerCandle)) continue;
+          const intent = recordIntent(this.active.id, leg.side, leg.remaining, this.active.exitTriggerCandle);
+          this.active.exitIntents.push(intent);
           this.store.saveCycle(this.active);
-          if (this.hedgeVerified && liveOrdersEnabled()) await submitExitLeg(this.client, this.active.id, leg);
+          const orders = await this.client.getOpenOrders?.() || [];
+          if (existingExit(orders, intent.clientOrderId)) { intent.status = "EXIT_SUBMITTED"; continue; }
+          intent.status = "EXIT_SUBMITTING";
+          this.store.saveCycle(this.active);
+          if (this.hedgeVerified && liveOrdersEnabled()) {
+            const submitted = await submitExitLeg(this.client, this.active.id, leg);
+            intent.status = submitted.submitted ? "EXIT_SUBMITTED" : "EXIT_INTENT_RECORDED";
+          }
         }
-        if (exposureFlat(this.active.symbol, positions)) this.active.state = "CLOSED";
+        const ownedFlat = confirmedLegs(this.active.symbol, owned).length === 0 && (this.active.exitIntents || []).every((intent: any) => intent.status === "EXIT_FILLED" || intent.status === "EXIT_RECONCILED");
+        if (ownedFlat) this.active.state = "CLOSED";
       }
       this.store.saveCycle(this.active);
       return;

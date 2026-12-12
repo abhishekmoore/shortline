@@ -185,3 +185,32 @@ describe("CANDLEGUARD exit", () => {
     expect(reconcileRecovery({ dbCycle: cycle, positions: [{ symbol: "SOLUSD", side: "LONG", size: 1 }], orders: [{ client_order_id: "cg-1-exit-long" }] }).entriesAllowed).toBe(false);
   });
 });
+import { recordIntent, retryIsSafe, statusFromOrder, ownedByCycle } from "../src/candleguard/exit.js";
+
+describe("CANDLEGUARD exit retry", () => {
+  it("records intent separately from submission", () => {
+    const intent = recordIntent("cg-1", "LONG", 2, 120);
+    expect(intent.status).toBe("EXIT_INTENT_RECORDED");
+    expect(intent.clientOrderId).toBe("cg-1-exit-long");
+  });
+
+  it("retries only after the previous order cannot execute", () => {
+    const intent = recordIntent("cg-1", "LONG", 1, 120);
+    expect(retryIsSafe(intent, { state: "open", unfilled_size: 1 }).safe).toBe(false);
+    expect(retryIsSafe(intent, null).reason).toBe("ORDER_NOT_FOUND_REQUIRES_QUERY");
+    expect(retryIsSafe(intent, { state: "rejected", unfilled_size: 0 }).safe).toBe(true);
+    expect(retryIsSafe({ ...intent, status: "EXIT_UNKNOWN" }, { state: "rejected" }).reason).toBe("TIMEOUT_UNKNOWN_NO_BLIND_RETRY");
+  });
+
+  it("does not treat an unrelated same-symbol position as owned", () => {
+    expect(ownedByCycle({ symbol: "SOLUSD", client_order_id: "other" }, { id: "cg-1", entryOrderId: "cg-1" })).toBe(false);
+    expect(ownedByCycle({ symbol: "SOLUSD", order_id: "cg-1" }, { id: "cg-1", entryOrderId: "cg-1" })).toBe(true);
+  });
+
+  it("classifies partial, rejected and filled exits", () => {
+    expect(statusFromOrder({ state: "open", size: 2, unfilled_size: 1 })).toBe("EXIT_PARTIAL");
+    expect(statusFromOrder({ state: "rejected", size: 1, unfilled_size: 1 })).toBe("EXIT_REJECTED");
+    expect(statusFromOrder({ state: "closed", size: 1, unfilled_size: 0 })).toBe("EXIT_FILLED");
+    expect(statusFromOrder(null)).toBe("EXIT_UNKNOWN");
+  });
+});
