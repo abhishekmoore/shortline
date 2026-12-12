@@ -1,6 +1,7 @@
 import { candleguardConfig, credentialsPresent } from "./config.js";
 import { CandleguardStore } from "./store.js";
 import { lastFinalizedSignal } from "./heikinAshi.js";
+import { scanOnce } from "./scanner.js";
 import { Cycle, entryAccepted, hedgeCrossed, hedgeIsVerified, markPriceSide } from "./strategy.js";
 
 export class CandleguardEngine {
@@ -16,6 +17,15 @@ export class CandleguardEngine {
   lastError: string | null = null;
   active: Cycle | null = null;
   startedAt = Date.now();
+  scannerRunning = false;
+  symbolsScanned = 0;
+  candlesEvaluated = 0;
+  signalsGenerated = 0;
+  signalsRejected = 0;
+  lastPollAt: string | null = null;
+  private timer: NodeJS.Timeout | null = null;
+  private scanning = false;
+  private lastProcessed = new Map<string, number>();
 
   constructor(private store: CandleguardStore, private client?: { getCandles: (s: string) => Promise<any>; getPositions: () => Promise<any>; hedgeCapability: () => Promise<{ verified: boolean; reason: string }>; verifyAccount: () => Promise<{ ok: boolean; reason: string }> }) {}
 
@@ -36,6 +46,12 @@ export class CandleguardEngine {
       lastCandleTs: this.lastCandleTs,
       lastError: this.lastError,
       activeCycle: this.active,
+      scanner: this.scannerRunning ? "RUNNING" : "STOPPED",
+      lastPollAt: this.lastPollAt,
+      symbolsScanned: this.symbolsScanned,
+      candlesEvaluated: this.candlesEvaluated,
+      signalsGenerated: this.signalsGenerated,
+      signalsRejected: this.signalsRejected,
     };
   }
 
@@ -78,6 +94,7 @@ export class CandleguardEngine {
       this.state = "RUNNING";
       this.entriesEnabled = this.hedgeVerified && this.reconciliation === "OK" && candleguardConfig.liveOrders;
       this.lastError = this.hedgeVerified ? null : "HEDGE_MODE_UNVERIFIED_ENTRIES_BLOCKED";
+      this.startScanner();
       return { ok: true, state: this.state, entriesEnabled: this.entriesEnabled };
     } catch (e: any) {
       this.state = "RECONCILIATION_REQUIRED";
@@ -87,7 +104,39 @@ export class CandleguardEngine {
     }
   }
 
-  stop() { this.entriesEnabled = false; this.state = this.active ? "RUNNING" : "STOPPED"; return { ok: true, state: this.state, managingActiveCycle: Boolean(this.active) }; }
+  startScanner() {
+    if (this.timer) return;
+    this.lastProcessed = this.store.processed();
+    this.scannerRunning = true;
+    this.timer = setInterval(() => { void this.scan(); }, 15000);
+    void this.scan();
+  }
+
+  async scan() {
+    if (this.scanning || !this.client || !this.scannerRunning) return;
+    this.scanning = true;
+    try {
+      const symbols = candleguardConfig.allowedSymbols.filter((s) => !candleguardConfig.excluded.has(s));
+      const results = await scanOnce({ symbols, nowSec: Math.floor(Date.now() / 1000), lastProcessed: this.lastProcessed, activeCycle: Boolean(this.active), getCandles: (symbol) => this.client!.getCandles(symbol) });
+      this.lastPollAt = new Date().toISOString();
+      this.symbolsScanned = results.length;
+      this.candlesEvaluated += results.filter((r) => r.candleTime).length;
+      this.marketFresh = results.some((r) => r.reason !== "MARKET_DATA_FAILED");
+      const latest = results.map((r) => r.candleTime).filter(Boolean).sort().at(-1);
+      if (latest) this.lastCandleTs = new Date(Number(latest) * 1000).toISOString();
+      for (const result of results) {
+        if (result.candleTime) this.store.markProcessed(result.symbol, result.candleTime);
+        if (result.reason === "SIGNAL") this.signalsGenerated += 1;
+        else this.signalsRejected += 1;
+        if (result.direction) this.store.recordSignal({ symbol: result.symbol, direction: result.direction, referenceClose: result.referenceClose, bodyRatio: null, status: result.accepted ? "SIGNAL" : "REJECTED", reason: result.reason });
+        if (result.reason === "MARKET_DATA_FAILED") this.lastError = result.error || result.reason;
+      }
+    } finally {
+      this.scanning = false;
+    }
+  }
+
+  stop() { this.entriesEnabled = false; this.scannerRunning = false; if (this.timer) clearInterval(this.timer); this.timer = null; this.state = this.active ? "RUNNING" : "STOPPED"; return { ok: true, state: this.state, managingActiveCycle: Boolean(this.active) }; }
   resume() { return this.start(); }
   forceStop() { this.entriesEnabled = false; this.state = "EMERGENCY"; this.reconciliation = "REQUIRED"; return { ok: true, state: this.state, note: "No live close is sent until hedge ownership is verified" }; }
 

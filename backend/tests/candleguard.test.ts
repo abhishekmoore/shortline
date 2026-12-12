@@ -76,3 +76,38 @@ describe("CANDLEGUARD startup safeguards", () => {
     fs.rmSync(file, { force: true });
   });
 });
+import { scanOnce } from "../src/candleguard/scanner.js";
+
+describe("CANDLEGUARD scanner", () => {
+  it("scans finalized candles once and continues after one symbol fails", async () => {
+    const last = new Map<string, number>();
+    const candles = [{ time: 0, open: 10, high: 12, low: 9, close: 11 }, { time: 60, open: 11, high: 11.2, low: 8, close: 8.5 }];
+    const first = await scanOnce({ symbols: ["SOLUSD", "BAD"], nowSec: 180, lastProcessed: last, activeCycle: false, getCandles: async (symbol) => symbol === "BAD" ? Promise.reject(new Error("down")) : candles });
+    const second = await scanOnce({ symbols: ["SOLUSD"], nowSec: 180, lastProcessed: last, activeCycle: false, getCandles: async () => candles });
+    expect(first.find((r) => r.symbol === "BAD")?.reason).toBe("MARKET_DATA_FAILED");
+    expect(first.find((r) => r.symbol === "SOLUSD")?.candleTime).toBe(60);
+    expect(second[0].reason).toBe("DUPLICATE_CANDLE");
+  });
+
+  it("starts the scanner after account verification even when hedge mode is unverified", async () => {
+    process.env.SHYTOON_SUBACCOUNT_DELTA_KEY = "k";
+    process.env.SHYTOON_SUBACCOUNT_DELTA_SECRET = "s";
+    process.env.SHYTOON_SUBACCOUNT_DELTA_ID = "1";
+    const file = `/tmp/cg-scan-${Date.now()}.db`;
+    let candleCalls = 0;
+    const engine = new CandleguardEngine(new CandleguardStore(file), {
+      getCandles: async () => { candleCalls += 1; return []; },
+      getPositions: async () => [],
+      hedgeCapability: async () => ({ verified: false, reason: "HEDGE_MODE_UNVERIFIED_NO_ORDER_PROBE" }),
+      verifyAccount: async () => ({ ok: true, reason: "ACCOUNT_VERIFIED" }),
+    });
+    const result = await engine.start();
+    expect(result.ok).toBe(true);
+    expect(engine.entriesEnabled).toBe(false);
+    expect(engine.scannerRunning).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(candleCalls).toBeGreaterThan(0);
+    engine.stop();
+    fs.rmSync(file, { force: true });
+  });
+});
