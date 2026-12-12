@@ -25,6 +25,11 @@ export default function App() {
   const [position, setPosition] = useState<any>(null);
   const [activity, setActivity] = useState<any[]>([]);
   const [message, setMessage] = useState("");
+  const [history, setHistory] = useState<any>(null);
+  const [historyError, setHistoryError] = useState("");
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState({ symbol: "", side: "", status: "", q: "", page: 1 });
+  const [openPosition, setOpenPosition] = useState("");
   const [symbol, setSymbol] = useState("SOLUSD");
 
   async function refreshStatus() {
@@ -236,6 +241,60 @@ export default function App() {
               </div>
             ))}
           </div>
+        </section>
+
+        <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <h2 className="text-lg font-medium">BOT ORDER HISTORY</h2>
+            <button onClick={syncHistory} className="rounded-lg bg-slate-800 px-3 py-1 text-sm">Refresh</button>
+          </div>
+          {historyLoading && <p className="text-slate-400">Loading bot order history…</p>}
+          {historyError && <p className="text-rose-300">History error: {historyError}</p>}
+          {history && (
+            <>
+              <div className="grid md:grid-cols-4 gap-3 text-sm mb-4">
+                <p>Orders: {history.summary.totalOrders}</p>
+                <p>Completed: {history.summary.completedPositions}</p>
+                <p>Win rate: {history.summary.winRate ?? "N/A"}</p>
+                <p className={history.summary.totalRealizedPnl >= 0 ? "text-emerald-300" : "text-rose-300"}>Realized P&L: {history.summary.totalRealizedPnl}</p>
+              </div>
+              <div className="flex flex-wrap gap-2 mb-3 text-sm">
+                <input placeholder="Symbol" value={historyQuery.symbol} onChange={(e) => setHistoryQuery({ ...historyQuery, symbol: e.target.value.toUpperCase() })} className="rounded bg-slate-950 border border-slate-700 px-2 py-1" />
+                <select value={historyQuery.side} onChange={(e) => setHistoryQuery({ ...historyQuery, side: e.target.value })} className="rounded bg-slate-950 border border-slate-700 px-2 py-1"><option value="">Side</option><option>BUY</option><option>SELL</option></select>
+                <select value={historyQuery.status} onChange={(e) => setHistoryQuery({ ...historyQuery, status: e.target.value })} className="rounded bg-slate-950 border border-slate-700 px-2 py-1"><option value="">Status</option><option>FILLED</option><option>PARTIALLY FILLED</option><option>CANCELLED</option><option>REJECTED</option></select>
+                <input placeholder="Order or position ID" value={historyQuery.q} onChange={(e) => setHistoryQuery({ ...historyQuery, q: e.target.value })} className="rounded bg-slate-950 border border-slate-700 px-2 py-1" />
+                <button onClick={() => loadHistory(1)} className="rounded bg-slate-800 px-3 py-1">Apply</button>
+              </div>
+              <p className="text-xs text-slate-500 mb-2">Last sync: {history.syncedAt || "never"} · page {history.page} of {Math.max(1, Math.ceil(history.total / history.pageSize))}</p>
+              {history.groups.length === 0 && <p className="text-slate-400">No Shortline bot orders found.</p>}
+              <div className="overflow-auto">
+                <table className="w-full text-sm">
+                  <thead className="text-slate-400"><tr><th className="text-left">Time (IST)</th><th>Symbol</th><th>Side</th><th>Status</th><th>Entry</th><th>Exit</th><th>P&L</th><th>Fees</th></tr></thead>
+                  <tbody>
+                    {history.groups.map((g: any) => (
+                      <React.Fragment key={g.positionId}>
+                        <tr className="border-t border-slate-800 cursor-pointer" onClick={() => setOpenPosition(openPosition === g.positionId ? "" : g.positionId)}>
+                          <td>{g.orders[0]?.timestamp ? new Date(g.orders[0].timestamp).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "N/A"}</td>
+                          <td>{g.symbol}</td>
+                          <td className={g.orders[0]?.side === "BUY" ? "text-emerald-300" : "text-rose-300"}>{g.orders[0]?.side || "N/A"}</td>
+                          <td>{g.status}</td>
+                          <td>{g.entryPrice ?? "N/A"}</td>
+                          <td>{g.exitPrice ?? "N/A"}</td>
+                          <td className={(g.realizedPnl || 0) >= 0 ? "text-emerald-300" : "text-rose-300"}>{g.realizedPnl ?? "N/A"}</td>
+                          <td>{g.fees ?? "N/A"}</td>
+                        </tr>
+                        {openPosition === g.positionId && g.orders.map((o: any) => (
+                          <tr key={o.exchangeOrderId} className="text-xs text-slate-300">
+                            <td colSpan={8}>{o.role} · {o.orderType} · exchange {o.exchangeOrderId} · qty {o.quantity ?? "N/A"} · filled {o.filledQuantity ?? "N/A"} · remaining {o.remainingQuantity ?? "N/A"} · price {o.executionPrice ?? "N/A"} · SL {o.stopLoss ?? g.stopLoss ?? "N/A"} · TP {o.takeProfit ?? g.takeProfit ?? "N/A"} · {o.status} · SHORTLINE BOT</td>
+                          </tr>
+                        ))}
+                      </React.Fragment>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </section>
 
         <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
