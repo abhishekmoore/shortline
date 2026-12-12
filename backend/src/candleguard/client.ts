@@ -30,6 +30,10 @@ export class CandleguardClient {
   getCandles(symbol: string, resolution = "1m") { return this.request("GET", "/v2/history/candles", undefined, { symbol, resolution }); }
   getPositions() { return this.request("GET", "/v2/positions/margined"); }
   getOpenOrders() { return this.request("GET", "/v2/orders", undefined, { state: "open" }); }
+  getTicker(symbol: string) { return this.request("GET", `/v2/tickers/${symbol}`); }
+  getOrder(orderId: string) { return this.request("GET", `/v2/orders/${orderId}`); }
+  placeOrder(body: Record<string, unknown>) { return this.request("POST", "/v2/orders", body); }
+  cancelOrder(orderId: string) { return this.request("DELETE", `/v2/orders/${orderId}`); }
 
   async verifyAccount(): Promise<{ ok: boolean; reason: string; profile?: any }> {
     const profile = await this.getProfile();

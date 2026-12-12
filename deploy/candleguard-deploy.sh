@@ -77,6 +77,7 @@ if sudo grep -q '^CANDLEGUARD_LIVE_ORDERS=true$' "$ENV_FILE"; then
   exit 1
 fi
 
+PREVIOUS="$(readlink -f "$APP" 2>/dev/null || true)"
 sudo install -d -o deploy -g deploy "$STAGE"
 sudo cp -a "$SRC/backend" "$STAGE/backend"
 sudo cp -a "$SRC/frontend/dist" "$STAGE/frontend"
@@ -91,7 +92,6 @@ if [[ -d "$APP" && ! -L "$APP" ]]; then
   sudo mv "$APP" "$ROOT/app.previous-$STAMP"
   echo "Preserved previous app at $ROOT/app.previous-$STAMP"
 fi
-PREVIOUS="$(readlink -f "$APP" 2>/dev/null || true)"
 sudo ln -sfn "$RELEASE" "$APP"
 
 sudo tee "$UNIT_DST" >/dev/null << 'UNITEOF'
@@ -124,6 +124,10 @@ if ! sudo systemctl restart candleguard || ! ss -lnt | grep -q ':8082' || ! curl
     sudo ln -sfn "$PREVIOUS" "$APP"
     sudo systemctl restart candleguard || true
     echo "Restored previous release: $PREVIOUS"
+  else
+    sudo rm -f "$APP"
+    sudo systemctl stop candleguard || true
+    echo "First install failed. Removed new symlink and stopped service."
   fi
   exit 1
 fi
@@ -146,6 +150,8 @@ block = """  location /candleguard/ {
 
   location /candleguard-ui/ {
     alias /opt/candleguard/app/frontend/;
+    index index.html;
+    try_files $uri $uri/ /candleguard-ui/index.html;
   }
 
 """

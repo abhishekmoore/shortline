@@ -112,3 +112,27 @@ describe("CANDLEGUARD lifecycle", () => {
     expect(applyFill(cycle, 100, 1).state).toBe("CLOSED");
   });
 });
+import { classifyOrder, submitOwnedOrder } from "../src/candleguard/exchange.js";
+
+describe("CANDLEGUARD exchange boundary", () => {
+  it("classifies partial, rejected and filled orders", () => {
+    expect(classifyOrder({ state: "open", size: 4, unfilled_size: 1 })).toBe("PARTIAL");
+    expect(classifyOrder({ state: "rejected", size: 1, unfilled_size: 1 })).toBe("REJECTED");
+    expect(classifyOrder({ state: "closed", size: 2, unfilled_size: 0 })).toBe("FILLED");
+  });
+
+  it("does not submit when live orders are disabled", async () => {
+    process.env.CANDLEGUARD_LIVE_ORDERS = "false";
+    let called = false;
+    const result = await submitOwnedOrder({ placeOrder: async () => { called = true; return {}; } }, { symbol: "SOLUSD" });
+    expect(result.submitted).toBe(false);
+    expect(called).toBe(false);
+  });
+
+  it("matches only owned cycle state and blocks ambiguity", () => {
+    const cycle = { id: "cg-1", symbol: "SOLUSD", direction: "LONG", entryQty: 2 };
+    expect(reconcileRecovery({ dbCycle: cycle, positions: [{ symbol: "SOLUSD", side: "LONG", size: 2 }], orders: [{ client_order_id: "cg-1" }] }).ok).toBe(true);
+    expect(reconcileRecovery({ dbCycle: cycle, positions: [{ symbol: "ETHUSD", side: "LONG", size: 2 }], orders: [] }).reason).toBe("POSITION_OWNERSHIP_UNMATCHED");
+    expect(reconcileRecovery({ dbCycle: null, positions: [{ symbol: "SOLUSD", side: "LONG", size: 2 }], orders: [] }).reason).toBe("UNRELATED_EXCHANGE_STATE");
+  });
+});
