@@ -30,11 +30,13 @@ export class CandleguardClient {
   async getCandles(symbol: string, resolution = "1m", nowSec = Math.floor(Date.now() / 1000)) {
     const end = String(nowSec);
     const start = String(nowSec - 60 * 200);
-    const result = await this.request("GET", "/v2/history/candles", undefined, { symbol, resolution, start, end });
-    if (Array.isArray(result)) return result;
-    if (Array.isArray(result?.candles)) return result.candles;
-    if (Array.isArray(result?.result)) return result.result;
-    throw new Error("CANDLE_RESPONSE_NOT_ARRAY");
+    const qs = new URLSearchParams({ symbol, resolution, start, end }).toString();
+    const url = `${this.baseUrl}/v2/history/candles?${qs}`;
+    const res = await fetch(url, { headers: { "User-Agent": "candleguard/0.1.0" } });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.success === false) throw new Error(json.message || `DELTA_CANDLES_${res.status}`);
+    const result = json.result ?? json;
+    return Array.isArray(result) ? result : (result?.candles || []);
   }
   getOrderHistory() { return this.request("GET", "/v2/orders/history"); }
   getFills() { return this.request("GET", "/v2/fills"); }
