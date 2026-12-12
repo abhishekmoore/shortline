@@ -229,3 +229,32 @@ describe("CANDLEGUARD exit engine", () => {
     expect(canMarkClosed({ expectedLegs: ["LONG"], intents: [intent], ordersByClientId: { [intent.clientOrderId]: { state: "closed", size: 1, unfilled_size: 0 } } }).ok).toBe(true);
   });
 });
+describe("CANDLEGUARD exit engine machine", () => {
+  it("creates one intent on the first T+1 tick and keeps reconciling", async () => {
+    const file = `/tmp/cg-exit-${Date.now()}.db`;
+    const store = new CandleguardStore(file);
+    const calls: string[] = [];
+    const client = {
+      getCandles: async () => [{ time: 60 }, { time: 120 }],
+      getPositions: async () => [{ symbol: "SOLUSD", side: "LONG", size: 1, client_order_id: "cg-1" }],
+      getTicker: async () => ({ mark_price: 101 }),
+      getOpenOrders: async () => [],
+      getOrder: async (id: string) => { calls.push(id); return { state: "open", size: 1, unfilled_size: 1 }; },
+      hedgeCapability: async () => ({ verified: false, reason: "UNVERIFIED" }),
+      verifyAccount: async () => ({ ok: true, reason: "ACCOUNT_VERIFIED" }),
+    };
+    const engine = new CandleguardEngine(store, client as any);
+    engine.active = { id: "cg-1", symbol: "SOLUSD", direction: "LONG", referenceClose: 100, state: "OPEN", entryPrice: 101, entryQty: 1, hedgePrice: null, hedgeQty: null, sawFavorableSide: true, signalTime: 60, entryOrderId: "cg-1" };
+    await engine.tick();
+    expect(engine.active?.state).toBe("EXITING");
+    expect(engine.active?.exitIntents?.length).toBe(1);
+    await engine.tick();
+    expect(engine.active?.exitIntents?.length).toBe(1);
+    expect(calls.length).toBeGreaterThan(0);
+    fs.rmSync(file, { force: true });
+  });
+
+  it("does not close on an empty position list", () => {
+    expect(canMarkClosed({ expectedLegs: [], intents: [], ordersByClientId: {} }).ok).toBe(false);
+  });
+});

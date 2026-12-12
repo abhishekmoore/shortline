@@ -7,10 +7,12 @@ export interface ExitIntent {
   clientOrderId: string;
   status: ExitStatus;
   triggerCandle: number;
+  attempt?: number;
+  filled?: number;
 }
 
 export function recordIntent(cycleId: string, side: "LONG" | "SHORT", remaining: number, triggerCandle: number, attempt = 0): ExitIntent {
-  return { cycleId, side, remaining, clientOrderId: attempt === 0 ? `${cycleId}-exit-${side.toLowerCase()}` : `${cycleId}-exit-${side.toLowerCase()}-r${attempt}`, status: "EXIT_INTENT_RECORDED", triggerCandle };
+  return { cycleId, side, remaining, clientOrderId: attempt === 0 ? `${cycleId}-exit-${side.toLowerCase()}` : `${cycleId}-exit-${side.toLowerCase()}-r${attempt}`, status: "EXIT_INTENT_RECORDED", triggerCandle, attempt };
 }
 
 export function retryIsSafe(intent: ExitIntent, order: { state?: string; unfilled_size?: number } | null): { safe: boolean; reason: string } {

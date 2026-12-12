@@ -130,47 +130,23 @@ async boot() {
         if (hedge.submitted) this.active.hedgeOrderId = hedge.order && hedge.order.id ? String(hedge.order.id) : null;
       }
       if (hedgeVerifiedLegs(this.active.entryQty || 0, normalized, this.active.symbol)) this.active.state = "HEDGED";
-      if ((this.active.state === "OPEN" || this.active.state === "HEDGED" || this.active.state === "EXITING") && nextFinalized && this.active.exitTriggerCandle !== (this.active.signalTime || 0) + 60) {
+      if (nextFinalized && !this.active.exitTriggerCandle && (this.active.state === "OPEN" || this.active.state === "HEDGED" || this.active.state === "EXITING")) {
         this.active.state = "EXITING";
         this.active.exitTriggerCandle = (this.active.signalTime || 0) + 60;
         this.active.exitIntents = this.active.exitIntents || [];
         const owned = positions.filter((p: any) => ownedByCycle(p, this.active!));
-        for (const leg of confirmedLegs(this.active.symbol, owned)) {
-          if (this.active.exitIntents.some((intent: any) => intent.side === leg.side && intent.triggerCandle === this.active!.exitTriggerCandle)) continue;
-          const intent = recordIntent(this.active.id, leg.side, leg.remaining, this.active.exitTriggerCandle);
-          this.active.exitIntents.push(intent);
-          this.store.saveCycle(this.active);
-          const orders = await this.client.getOpenOrders?.() || [];
-          if (existingExit(orders, intent.clientOrderId)) { intent.status = "EXIT_SUBMITTED"; continue; }
-          intent.status = "EXIT_SUBMITTING";
-          this.store.saveCycle(this.active);
-          if (this.hedgeVerified && liveOrdersEnabled()) {
-            const submitted = await submitExitLeg(this.client, this.active.id, leg);
-            intent.status = submitted.submitted ? "EXIT_SUBMITTED" : "EXIT_INTENT_RECORDED";
-          }
-        }
-        const ordersByClientId: Record<string, any> = {};
-        for (const intent of this.active.exitIntents || []) {
-          const order = await this.client.getOrder?.(intent.clientOrderId);
-          ordersByClientId[intent.clientOrderId] = order || null;
-          intent.status = statusFromOrder(order || null);
-          if (intent.status === "EXIT_PARTIAL" || intent.status === "EXIT_REJECTED") {
-            const retry = retryIsSafe(intent, order || null);
-            if (retry.safe) {
-              const next = recordIntent(this.active.id, intent.side, Math.max(0, intent.remaining - Number(order?.size || 0) + Number(order?.unfilled_size || 0)), this.active.exitTriggerCandle, (intent.attempt || 0) + 1);
-              next.status = "EXIT_INTENT_RECORDED";
-              this.active.exitIntents.push(next);
-            }
-          }
-        }
-        const expected = Array.from(new Set((this.active.exitIntents || []).map((intent: any) => intent.side)));
-        const closed = canMarkClosed({ expectedLegs: expected, intents: this.active.exitIntents || [], ordersByClientId });
-        if (closed.ok) this.active.state = "CLOSED";
-        else if (!positions.every((p: any) => !p || ownershipAvailable(p) || p.symbol !== this.active!.symbol)) {
+        if (!positions.filter((p: any) => p.symbol === this.active!.symbol).every((p: any) => ownershipAvailable(p))) {
           this.reconciliation = "REQUIRED";
           this.lastError = "POSITION_OWNERSHIP_METADATA_MISSING";
+        } else {
+          for (const leg of confirmedLegs(this.active.symbol, owned)) {
+            if (this.active.exitIntents.some((intent: any) => intent.side === leg.side && intent.attempt === 0)) continue;
+            this.active.exitIntents.push(recordIntent(this.active.id, leg.side, leg.remaining, this.active.exitTriggerCandle));
+          }
         }
+        this.store.saveCycle(this.active);
       }
+      if (this.active.state === "EXITING") await this.reconcileExit();
       this.store.saveCycle(this.active);
       return;
     }
@@ -200,6 +176,35 @@ async boot() {
     this.store.saveCycle(cycle);
     const submitted = await submitOwnedOrder(this.client, { client_order_id: cycle.id, symbol: cycle.symbol, side: cycle.direction === "LONG" ? "buy" : "sell", size: sized.quantity });
     if (!submitted.submitted) return;
+  }
+
+  async reconcileExit() {
+    if (!this.active) return;
+    const intents = this.active.exitIntents || [];
+    const ordersByClientId: Record<string, any> = {};
+    for (const intent of intents) {
+      const order = await this.client?.getOrder?.(intent.clientOrderId);
+      ordersByClientId[intent.clientOrderId] = order || null;
+      intent.status = statusFromOrder(order || null);
+      const filled = Math.max(0, Number(order?.size || 0) - Number(order?.unfilled_size || 0));
+      intent.filled = filled;
+      const retry = retryIsSafe(intent, order || null);
+      const alreadyRetried = intents.some((item: any) => item.side === intent.side && (item.attempt || 0) === (intent.attempt || 0) + 1);
+      if (retry.safe && !alreadyRetried) {
+        const remaining = Math.max(0, intent.remaining - filled);
+        if (remaining > 0) {
+          const next = recordIntent(this.active.id, intent.side, remaining, this.active.exitTriggerCandle || 0, (intent.attempt || 0) + 1);
+          intents.push(next);
+          this.store.saveCycle(this.active);
+          if (this.hedgeVerified && liveOrdersEnabled()) await submitOwnedOrder(this.client!, { client_order_id: next.clientOrderId, symbol: this.active.symbol, side: intent.side === "LONG" ? "sell" : "buy", size: remaining, reduce_only: true });
+        }
+      }
+    }
+    this.active.exitIntents = intents;
+    const expected = Array.from(new Set(intents.map((intent: any) => intent.side)));
+    const closed = canMarkClosed({ expectedLegs: expected, intents, ordersByClientId });
+    if (closed.ok) this.active.state = "CLOSED";
+    this.store.saveCycle(this.active);
   }
 
   async shutdown() {
