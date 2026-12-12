@@ -49,15 +49,13 @@ export default function Candleguard() {
       <section className="hud-panel p-5 overflow-x-auto">
         <h3>Signals</h3>
         <table className="hud-table"><thead><tr><th>Time</th><th>Symbol</th><th>Direction</th><th>Reference</th><th>Status</th><th>Reason</th></tr></thead>
-          {signals.length === 0 && <p className="text-sm text-cyan-200/70">No persisted signals.</p>}
-        <tbody>{signals.map((s) => <tr key={s.id}><td>{s.created_at}</td><td>{s.symbol}</td><td>{s.direction}</td><td>{s.reference_close}</td><td>{s.status}</td><td>{s.reason || "—"}</td></tr>)}</tbody>
+          <tbody>{signals.length === 0 ? <tr><td colSpan={6}>No persisted signals.</td></tr> : signals.map((s) => <tr key={s.id}><td>{s.created_at}</td><td>{s.symbol}</td><td>{s.direction}</td><td>{s.reference_close}</td><td>{s.status}</td><td>{s.reason || "—"}</td></tr>)}</tbody>
         </table>
       </section>
       <section className="hud-panel p-5 overflow-x-auto">
         <h3>Cycles</h3>
         <table className="hud-table"><thead><tr><th>ID</th><th>Symbol</th><th>Direction</th><th>State</th><th>Entry</th><th>Hedge</th></tr></thead>
-          {cycles.length === 0 && <p className="text-sm text-cyan-200/70">No persisted cycles.</p>}
-        <tbody>{cycles.map((c) => <tr key={c.id}><td>{c.id}</td><td>{c.symbol}</td><td>{c.direction}</td><td>{c.state}</td><td>{c.entry_price ?? "N/A"}</td><td>{c.hedge_price ?? "N/A"}</td></tr>)}</tbody>
+          <tbody>{cycles.length === 0 ? <tr><td colSpan={6}>No persisted cycles.</td></tr> : cycles.map((c) => <tr key={c.id}><td>{c.id}</td><td>{c.symbol}</td><td>{c.direction}</td><td>{c.state}</td><td>{c.entry_price ?? "N/A"}</td><td>{c.hedge_price ?? "N/A"}</td></tr>)}</tbody>
         </table>
       </section>
     </main>

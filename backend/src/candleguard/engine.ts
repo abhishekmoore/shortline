@@ -157,12 +157,25 @@ persist: (row) => this.store.persistSignal(row),
 
   async recover() {
     const row = this.store.active() as any;
-    if (!row) { this.reconciliation = "OK"; return; }
-    this.active = JSON.parse(row.payload);
     const positions = await this.client?.getPositions();
-    if (!Array.isArray(positions)) { this.reconciliation = "REQUIRED"; this.entriesEnabled = false; return; }
-    const owned = positions.filter((p: any) => String(p?.product_symbol || p?.symbol || "") === this.active?.symbol);
-    if (!owned.length) { this.reconciliation = "UNRESOLVED"; this.entriesEnabled = false; this.lastError = "OWNERSHIP_UNRESOLVED"; return; }
+    if (!Array.isArray(positions)) {
+      this.reconciliation = "UNRESOLVED";
+      this.entriesEnabled = false;
+      this.lastError = "POSITIONS_UNAVAILABLE";
+      return;
+    }
+    const exposure = positions.filter((p: any) => Number(p?.size ?? p?.quantity) > 0);
+    if (!row) {
+      if (exposure.length) {
+        this.reconciliation = "UNRESOLVED";
+        this.entriesEnabled = false;
+        this.lastError = "UNMANAGED_EXCHANGE_EXPOSURE";
+        return;
+      }
+      this.reconciliation = "OK";
+      return;
+    }
+    this.active = JSON.parse(row.payload);
     this.reconciliation = "UNRESOLVED";
     this.entriesEnabled = false;
     this.lastError = "OWNERSHIP_UNPROVEN_ENTRIES_BLOCKED";

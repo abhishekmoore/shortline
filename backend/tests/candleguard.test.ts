@@ -240,3 +240,38 @@ describe("CANDLEGUARD signals and cycles APIs", () => {
     fs.rmSync(file, { force: true });
   });
 });
+describe("CANDLEGUARD recovery exposure", () => {
+  it("does not treat a missing local cycle as flat without checking positions", async () => {
+    const file = `/tmp/cg-rec-${Date.now()}.db`;
+    const store = new CandleguardStore(file);
+    const flat = new CandleguardEngine(store, { getCandles: async () => [], getPositions: async () => [], hedgeCapability: async () => ({ verified: false, reason: "x" }), verifyAccount: async () => ({ ok: true, reason: "x" }) });
+    await flat.recover();
+    expect(flat.reconciliation).toBe("OK");
+    const exposed = new CandleguardEngine(store, { getCandles: async () => [], getPositions: async () => [{ symbol: "SOLUSD", side: "LONG", size: 1 }], hedgeCapability: async () => ({ verified: false, reason: "x" }), verifyAccount: async () => ({ ok: true, reason: "x" }) });
+    await exposed.recover();
+    expect(exposed.reconciliation).toBe("UNRESOLVED");
+    expect(exposed.entriesEnabled).toBe(false);
+    store.saveCycle({ id: "cg-1", symbol: "SOLUSD", direction: "LONG", referenceClose: 1, state: "OPEN", entryPrice: 1, entryQty: 1, hedgePrice: null, hedgeQty: null, payload: JSON.stringify({ id: "cg-1", symbol: "SOLUSD", state: "OPEN" }) });
+    const owned = new CandleguardEngine(store, { getCandles: async () => [], getPositions: async () => [], hedgeCapability: async () => ({ verified: false, reason: "x" }), verifyAccount: async () => ({ ok: true, reason: "x" }) });
+    await owned.recover();
+    expect(owned.reconciliation).toBe("UNRESOLVED");
+    expect(owned.entriesEnabled).toBe(false);
+    fs.rmSync(file, { force: true });
+  });
+
+  it("returns an empty cycle list and a query failure", async () => {
+    const file = `/tmp/cg-api2-${Date.now()}.db`;
+    const store = new CandleguardStore(file);
+    const app = createCandleguardApp({ active: null, health: () => ({}) } as any, store);
+    const server = app.listen(0);
+    const port = (server.address() as any).port;
+    const empty = await fetch(`http://127.0.0.1:${port}/candleguard/cycles`).then((r) => r.json());
+    expect(empty.cycles).toEqual([]);
+    store.cycles = () => { throw new Error("db down"); };
+    const failed = await fetch(`http://127.0.0.1:${port}/candleguard/cycles`);
+    expect(failed.status).toBe(500);
+    expect((await failed.json()).cycles).toEqual([]);
+    server.close();
+    fs.rmSync(file, { force: true });
+  });
+});
