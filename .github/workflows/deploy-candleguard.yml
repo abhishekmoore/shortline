@@ -1,0 +1,59 @@
+name: Deploy CANDLEGUARD isolated
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: candleguard-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Isolated CANDLEGUARD deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feature/candleguard-1m
+          fetch-depth: 1
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+      - name: Prepare SSH key
+        env:
+          KEY_B64: ${{ secrets.VPS_SSH_PRIVATE_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP"
+          printf '%s' "$KEY_B64" | base64 -d > "$RUNNER_TEMP/shortline_deploy_key"
+          chmod 600 "$RUNNER_TEMP/shortline_deploy_key"
+          ssh-keygen -y -f "$RUNNER_TEMP/shortline_deploy_key" > /dev/null
+      - name: Install known hosts
+        env:
+          KNOWN_HOSTS: ${{ secrets.TS_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+      - name: Deliver and run isolated deploy
+        env:
+          VPS_HOST: "100.121.76.38"
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT }}
+          KEY: ${{ runner.temp }}/shortline_deploy_key
+        run: |
+          set -euo pipefail
+          scp -i "$KEY" -P "$VPS_SSH_PORT" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            deploy/candleguard-deploy.sh deploy/candleguard.service deploy/nginx-candleguard.conf \
+            "$VPS_USER@$VPS_HOST:/tmp/"
+          ssh -i "$KEY" -p "$VPS_SSH_PORT" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            "$VPS_USER@$VPS_HOST" \
+            "chmod +x /tmp/candleguard-deploy.sh && DEPLOY_SHA='18882dfbcee7a918a22aac706afd6854f43c6582' /tmp/candleguard-deploy.sh"
+      - name: Cleanup private key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/shortline_deploy_key"
