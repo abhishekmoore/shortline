@@ -91,6 +91,7 @@ if [[ -d "$APP" && ! -L "$APP" ]]; then
   sudo mv "$APP" "$ROOT/app.previous-$STAMP"
   echo "Preserved previous app at $ROOT/app.previous-$STAMP"
 fi
+PREVIOUS="$(readlink -f "$APP" 2>/dev/null || true)"
 sudo ln -sfn "$RELEASE" "$APP"
 
 sudo tee "$UNIT_DST" >/dev/null << 'UNITEOF'
@@ -117,8 +118,13 @@ WantedBy=multi-user.target
 UNITEOF
 sudo systemctl daemon-reload
 sudo systemctl enable candleguard
-if ! sudo systemctl restart candleguard; then
-  echo "ERROR: candleguard restart failed. Previous symlink preserved if present."
+if ! sudo systemctl restart candleguard || ! ss -lnt | grep -q ':8082' || ! curl -fsS http://127.0.0.1:8082/candleguard/health >/dev/null; then
+  echo "ERROR: candleguard failed health verification"
+  if [[ -n "${PREVIOUS:-}" ]]; then
+    sudo ln -sfn "$PREVIOUS" "$APP"
+    sudo systemctl restart candleguard || true
+    echo "Restored previous release: $PREVIOUS"
+  fi
   exit 1
 fi
 
@@ -136,6 +142,10 @@ block = """  location /candleguard/ {
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
+  }
+
+  location /candleguard-ui/ {
+    alias /opt/candleguard/app/frontend/;
   }
 
 """

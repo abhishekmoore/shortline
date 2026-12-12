@@ -32,6 +32,10 @@ export class CandleguardStore {
         reason TEXT,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
       );
+      CREATE TABLE IF NOT EXISTS cg_processed (
+        symbol TEXT PRIMARY KEY,
+        candle_time INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS cg_events (
         id INTEGER PRIMARY KEY,
         cycle_id TEXT,
@@ -51,4 +55,12 @@ export class CandleguardStore {
   signals(limit = 100) { return this.db.prepare(`SELECT * FROM cg_signals ORDER BY id DESC LIMIT ?`).all(limit); }
   recordSignal(row: any) { this.db.prepare(`INSERT INTO cg_signals (symbol, direction, reference_close, body_ratio, status, reason) VALUES (?, ?, ?, ?, ?, ?)`).run(row.symbol, row.direction, row.referenceClose, row.bodyRatio, row.status, row.reason); }
   event(cycleId: string, event: string, details: unknown) { this.db.prepare(`INSERT INTO cg_events (cycle_id, event, details) VALUES (?, ?, ?)`).run(cycleId, event, JSON.stringify(details)); }
+  processed(): Map<string, number> {
+    const rows = this.db.prepare(`SELECT symbol, candle_time FROM cg_processed`).all() as { symbol: string; candle_time: number }[];
+    return new Map(rows.map((r) => [r.symbol, r.candle_time]));
+  }
+  markProcessed(symbol: string, candleTime: number) {
+    this.db.prepare(`INSERT INTO cg_processed (symbol, candle_time) VALUES (?, ?) ON CONFLICT(symbol) DO UPDATE SET candle_time=excluded.candle_time`).run(symbol, candleTime);
+  }
+  recordScan(symbol: string, reason: string) { this.event("scan", reason, { symbol }); }
 }

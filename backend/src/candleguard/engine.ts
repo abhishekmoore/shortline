@@ -4,6 +4,7 @@ import { reconcileRecovery } from "./recovery.js";
 import { CandleguardStore } from "./store.js";
 import { lastFinalizedSignal } from "./heikinAshi.js";
 import { Cycle, entryAccepted, hedgeCrossed, hedgeIsVerified, markPriceSide } from "./strategy.js";
+import { applyFill, canOpenAnother, createCycle, manageCycle } from "./lifecycle.js";
 
 export class CandleguardEngine {
   state = "STOPPED";
@@ -21,6 +22,8 @@ export class CandleguardEngine {
   private timer: NodeJS.Timeout | null = null;
   private lastProcessed = new Map<string, number>();
   private stopping = false;
+  private ticking = false;
+  private tickWait: Promise<void> | null = null;
 
   constructor(private store: CandleguardStore, private client?: { getCandles: (s: string) => Promise<any>; getPositions: () => Promise<any>; getOpenOrders?: () => Promise<any>; hedgeCapability: () => Promise<{ verified: boolean; reason: string }>; verifyAccount: () => Promise<{ ok: boolean; reason: string }> }) {}
 
@@ -94,25 +97,43 @@ async boot() {
   }
 
   async tick() {
+    if (this.ticking) return;
+    this.ticking = true;
+    this.tickWait = this.runTick().finally(() => { this.ticking = false; this.tickWait = null; });
+    await this.tickWait;
+  }
+
+  async runTick() {
     this.lastHeartbeat = new Date().toISOString();
-    if (this.stopping) return;
-    if (this.active) {
-      this.marketFresh = false;
+    if (this.stopping || !this.client) return;
+    if (!this.lastProcessed.size) this.lastProcessed = this.store.processed();
+    if (this.active && this.active.state !== "CLOSED") {
+      const managed = manageCycle(this.active, this.active.entryPrice || this.active.referenceClose, [], false);
+      this.active = managed;
+      this.store.saveCycle(this.active);
       return;
     }
-    if (!this.client) return;
     const results = await scanSymbols({
       symbols: candleguardConfig.allowedSymbols.filter((s) => !candleguardConfig.excluded.has(s)),
       nowSec: Math.floor(Date.now() / 1000),
-      activeCycle: Boolean(this.active),
+      activeCycle: Boolean(this.active && this.active.state !== "CLOSED"),
       lastProcessed: this.lastProcessed,
       getCandles: (symbol) => this.client!.getCandles(symbol),
       delayMs: 250,
     });
     this.marketFresh = results.some((r) => r.reason !== "MARKET_DATA_FAILED");
     this.lastCandleTs = new Date().toISOString();
+    for (const result of results) {
+      if (result.candleTime) this.store.markProcessed(result.symbol, result.candleTime);
+      this.store.recordScan(result.symbol, result.reason);
+    }
     const accepted = results.find((r) => r.accepted);
-    if (accepted) this.store.recordSignal({ symbol: accepted.symbol, direction: accepted.direction, referenceClose: accepted.referenceClose, bodyRatio: null, status: this.entriesEnabled ? "ELIGIBLE" : "BLOCKED", reason: this.lastError });
+    if (!accepted || !canOpenAnother(this.active)) return;
+    this.store.recordSignal({ symbol: accepted.symbol, direction: accepted.direction, referenceClose: accepted.referenceClose, bodyRatio: null, status: this.entriesEnabled ? "ELIGIBLE" : "BLOCKED", reason: this.lastError });
+    if (!this.entriesEnabled || !liveOrdersEnabled()) return;
+    const cycle = createCycle({ symbol: accepted.symbol, direction: accepted.direction!, referenceClose: accepted.referenceClose!, signalTime: accepted.candleTime! });
+    this.active = cycle;
+    this.store.saveCycle(cycle);
   }
 
   async shutdown() {
@@ -120,6 +141,7 @@ async boot() {
     this.entriesEnabled = false;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    if (this.tickWait) await this.tickWait;
     this.state = "STOPPED";
   }
 

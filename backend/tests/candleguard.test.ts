@@ -92,3 +92,23 @@ describe("CANDLEGUARD runtime", () => {
     delete process.env.CANDLEGUARD_LIVE_ORDERS;
   });
 });
+import { createCycle, applyFill, manageCycle, canOpenAnother } from "../src/candleguard/lifecycle.js";
+
+describe("CANDLEGUARD lifecycle", () => {
+  it("creates one cycle and exits on the next candle", () => {
+    const cycle = createCycle({ symbol: "SOLUSD", direction: "LONG", referenceClose: 100, signalTime: 60 });
+    expect(cycle.id.startsWith("cg-")).toBe(true);
+    const open = applyFill(cycle, 101, 2);
+    expect(open.state).toBe("OPEN");
+    const hedged = manageCycle({ ...open, sawFavorableSide: true }, 99, [{ side: "LONG", size: 2 }, { side: "SHORT", size: 2 }], false);
+    expect(hedged.state).toBe("HEDGED");
+    expect(manageCycle(hedged, 99, [], true).state).toBe("EXITING");
+    expect(canOpenAnother(open)).toBe(false);
+    expect(canOpenAnother({ ...open, state: "CLOSED" })).toBe(true);
+  });
+
+  it("rejects an entry that is not beyond the reference close", () => {
+    const cycle = createCycle({ symbol: "SOLUSD", direction: "LONG", referenceClose: 100, signalTime: 60 });
+    expect(applyFill(cycle, 100, 1).state).toBe("CLOSED");
+  });
+});
