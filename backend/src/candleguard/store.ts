@@ -57,12 +57,16 @@ export class CandleguardStore {
   active() { return this.db.prepare(`SELECT * FROM cg_cycles WHERE state NOT IN ('CLOSED') ORDER BY updated_at DESC LIMIT 1`).get(); }
   signals(limit = 100) { return this.db.prepare(`SELECT * FROM cg_signals ORDER BY id DESC LIMIT ?`).all(limit); }
   recordSignal(row: any) { this.persistSignal(row); }
-  persistSignal(row: any) {
+  persistSignal(row: any): { inserted: boolean; processed: boolean } {
     const tx = this.db.transaction(() => {
-      this.db.prepare(`INSERT OR IGNORE INTO cg_signals (symbol, direction, reference_close, body_ratio, status, reason, candle_time) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(row.symbol, row.direction, row.referenceClose, row.bodyRatio, row.status, row.reason, row.candleTime ?? null);
-      if (row.candleTime != null) this.db.prepare(`INSERT INTO cg_processed (symbol, candle_time) VALUES (?, ?) ON CONFLICT(symbol) DO UPDATE SET candle_time=excluded.candle_time`).run(row.symbol, row.candleTime);
+      const existing = row.candleTime == null ? null : this.db.prepare(`SELECT 1 FROM cg_signals WHERE symbol=? AND candle_time=?`).get(row.symbol, row.candleTime);
+      const processed = this.db.prepare(`SELECT candle_time FROM cg_processed WHERE symbol=?`).get(row.symbol) as { candle_time: number } | undefined;
+      if (existing) return { inserted: false, processed: Boolean(processed && processed.candle_time >= row.candleTime) };
+      this.db.prepare(`INSERT INTO cg_signals (symbol, direction, reference_close, body_ratio, status, reason, candle_time) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(row.symbol, row.direction, row.referenceClose, row.bodyRatio, row.status, row.reason, row.candleTime ?? null);
+      if (row.candleTime != null) this.db.prepare(`INSERT INTO cg_processed (symbol, candle_time) VALUES (?, ?) ON CONFLICT(symbol) DO UPDATE SET candle_time=MAX(candle_time, excluded.candle_time)`).run(row.symbol, row.candleTime);
+      return { inserted: true, processed: true };
     });
-    tx();
+    return tx();
   }
   event(cycleId: string, event: string, details: unknown) { this.db.prepare(`INSERT INTO cg_events (cycle_id, event, details) VALUES (?, ?, ?)`).run(cycleId, event, JSON.stringify(details)); }
   processed(): Map<string, number> {

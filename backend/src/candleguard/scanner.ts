@@ -13,7 +13,7 @@ export async function scanOnce(input: {
   maxActiveCycles: number;
   activeCount: number;
   getCandles: (symbol: string) => Promise<any[]>;
-  persist: (row: any) => void;
+  persist: (row: any) => { inserted: boolean; processed: boolean };
 }) {
   const results: any[] = [];
   let accepted = input.activeCount;
@@ -24,11 +24,12 @@ export async function scanOnce(input: {
   for (const symbol of input.symbols) {
     try {
       const raw = await input.getCandles(symbol);
-      if (!Array.isArray(raw) || raw.length < 2) {
+      if (!Array.isArray(raw)) throw new Error("INVALID_CANDLE_RESPONSE");
+      retrieved += 1;
+      if (raw.length < 2) {
         results.push({ symbol, accepted: false, reason: "INSUFFICIENT_HISTORY", retrieved: true });
         continue;
       }
-      retrieved += 1;
       const closed = finalizedCandles(raw, input.nowSec);
       if (!closed.length) {
         results.push({ symbol, accepted: false, reason: "NO_FINALIZED_CANDLE", retrieved: true });
@@ -38,8 +39,8 @@ export async function scanOnce(input: {
       const last = input.lastProcessed.get(symbol);
       if (last == null) {
         const baseline = Number(closed[closed.length - 1].time);
-        input.persist({ symbol, direction: "SKIP", referenceClose: closed[closed.length - 1].close, bodyRatio: null, status: "BASELINE", reason: "FIRST_START_BASELINE", candleTime: baseline });
-        input.lastProcessed.set(symbol, baseline);
+        const saved = input.persist({ symbol, direction: "SKIP", referenceClose: closed[closed.length - 1].close, bodyRatio: null, status: "BASELINE", reason: "FIRST_START_BASELINE", candleTime: baseline });
+        if (saved.processed) input.lastProcessed.set(symbol, baseline);
         results.push({ symbol, accepted: false, reason: "FIRST_START_BASELINE", candleTime: baseline, retrieved: true });
         continue;
       }
@@ -49,17 +50,24 @@ export async function scanOnce(input: {
         results.push({ symbol, accepted: false, reason: "NO_NEW_CANDLE", candleTime: Number(closed[closed.length - 1].time), retrieved: true });
         continue;
       }
-      if (Number(pending[0].time) - last > 60) results.push({ symbol, accepted: false, reason: "HISTORY_GAP", candleTime: Number(pending[0].time), retrieved: true });
+      if (Number(pending[0].time) - last > 60) {
+        const baseline = Number(closed[closed.length - 1].time);
+        const saved = input.persist({ symbol, direction: "SKIP", referenceClose: closed[closed.length - 1].close, bodyRatio: null, status: "GAP", reason: "HISTORY_GAP", candleTime: baseline });
+        if (saved.processed) input.lastProcessed.set(symbol, baseline);
+        results.push({ symbol, accepted: false, reason: "HISTORY_GAP", candleTime: baseline, retrieved: true });
+        continue;
+      }
       const ha = heikinAshi(closed);
       for (const candle of pending) {
         const signal = ha.find((item) => item.time === candle.time);
         if (!signal) continue;
         const reason = signal.direction === "SKIP" ? "SKIP" : accepted >= input.maxActiveCycles ? "ACTIVE_CYCLE_EXISTS" : "SIGNAL";
         const row = { symbol, direction: signal.direction, referenceClose: candle.close, bodyRatio: signal.bodyRatio, status: reason === "SIGNAL" ? "SIGNAL" : "REJECTED", reason, candleTime: candle.time };
-        input.persist(row);
+        const saved = input.persist(row);
+        if (!saved.processed) continue;
         input.lastProcessed.set(symbol, candle.time);
-        if (reason === "SIGNAL") accepted += 1;
-        results.push({ ...row, accepted: reason === "SIGNAL", evaluated: true, retrieved: true });
+        if (reason === "SIGNAL" && saved.inserted) accepted += 1;
+        results.push({ ...row, accepted: reason === "SIGNAL" && saved.inserted, evaluated: saved.inserted, retrieved: true });
       }
     } catch (error: any) {
       failed += 1;
@@ -73,7 +81,7 @@ export function freshness(input: { retrieved: number; failed: number; noNew: num
   const threshold = input.thresholdSec ?? 120;
   if (input.retrieved === 0) return "STALE";
   if (input.failed > 0) return "PARTIAL";
-  if (input.noNew === input.retrieved) return "NO_NEW_CANDLE";
+  if (input.noNew > 0 && input.noNew === input.retrieved) return "NO_NEW_CANDLE";
   if (!input.latestFinalized || input.nowSec - input.latestFinalized > threshold) return "STALE";
   return "FRESH";
 }

@@ -87,12 +87,12 @@ describe("CANDLEGUARD scanner", () => {
       { time: 120, open: 8.5, high: 9, low: 7, close: 7.5 },
     ];
     const persisted: string[] = [];
-    const first = await scanOnce({ symbols: ["SOLUSD", "AVAXUSD"], nowSec: 200, lastProcessed: last, maxActiveCycles: 1, activeCount: 0, getCandles: async () => candles, persist: (row) => persisted.push(`${row.symbol}:${row.candleTime}`) });
+    const first = await scanOnce({ symbols: ["SOLUSD", "AVAXUSD"], nowSec: 200, lastProcessed: last, maxActiveCycles: 1, activeCount: 0, getCandles: async () => candles, persist: (row) => { persisted.push(`${row.symbol}:${row.candleTime}`); return { inserted: true, processed: true }; } });
     expect(first.results.filter((r) => r.symbol === "SOLUSD" && r.evaluated).map((r) => r.candleTime)).toEqual([60, 120]);
     expect(first.results.filter((r) => r.accepted).length).toBeLessThanOrEqual(1);
     expect(first.results.some((r) => r.reason === "ACTIVE_CYCLE_EXISTS" || r.reason === "SKIP")).toBe(true);
     expect(persisted[0]).toBe("SOLUSD:60");
-    const forming = await scanOnce({ symbols: ["SOLUSD"], nowSec: 100, lastProcessed: new Map(), maxActiveCycles: 1, activeCount: 0, getCandles: async () => candles, persist: () => {} });
+    const forming = await scanOnce({ symbols: ["SOLUSD"], nowSec: 100, lastProcessed: new Map(), maxActiveCycles: 1, activeCount: 0, getCandles: async () => candles, persist: () => ({ inserted: true, processed: true }) });
     expect(forming.results.some((r) => r.candleTime === 120)).toBe(false);
   });
 
@@ -133,5 +133,37 @@ describe("CANDLEGUARD scanner corrections", () => {
     const candles = [{ time: 0, open: 10, high: 12, low: 9, close: 11 }, { time: 60, open: 11, high: 11.2, low: 8, close: 8.5 }];
     await scanOnce({ symbols: ["SOLUSD"], nowSec: 180, lastProcessed: last, maxActiveCycles: 1, activeCount: 0, getCandles: async () => candles, persist: () => { throw new Error("db down"); } });
     expect(last.has("SOLUSD")).toBe(false);
+  });
+});
+describe("CANDLEGUARD release blockers", () => {
+  it("holds evaluation across a history gap and continues other symbols", async () => {
+    const last = new Map<string, number>([["SOLUSD", 0], ["AVAXUSD", 0]]);
+    const gap = [{ time: 0, open: 1, high: 2, low: 0.5, close: 1.5 }, { time: 180, open: 1.5, high: 2, low: 1, close: 1.8 }];
+    const continuous = [{ time: 0, open: 1, high: 2, low: 0.5, close: 1.5 }, { time: 60, open: 1.5, high: 2, low: 1, close: 1.2 }];
+    const result = await scanOnce({
+      symbols: ["SOLUSD", "AVAXUSD"],
+      nowSec: 240,
+      lastProcessed: last,
+      maxActiveCycles: 1,
+      activeCount: 0,
+      getCandles: async (symbol) => symbol === "SOLUSD" ? gap : continuous,
+      persist: () => ({ inserted: true, processed: true }),
+    });
+    expect(result.results.find((r) => r.symbol === "SOLUSD")?.reason).toBe("HISTORY_GAP");
+    expect(result.results.some((r) => r.symbol === "AVAXUSD" && r.evaluated)).toBe(true);
+    expect(result.retrieved).toBe(2);
+    expect(result.failed).toBe(0);
+  });
+
+  it("does not advance processed state when a duplicate is not already processed", async () => {
+    const file = `/tmp/cg-dup-${Date.now()}.db`;
+    const store = new CandleguardStore(file);
+    const first = store.persistSignal({ symbol: "SOLUSD", direction: "LONG", referenceClose: 1, bodyRatio: 0.5, status: "SIGNAL", reason: "SIGNAL", candleTime: 60 });
+    const second = store.persistSignal({ symbol: "SOLUSD", direction: "LONG", referenceClose: 1, bodyRatio: 0.5, status: "SIGNAL", reason: "SIGNAL", candleTime: 60 });
+    expect(first.inserted).toBe(true);
+    expect(second.inserted).toBe(false);
+    expect(second.processed).toBe(true);
+    expect(store.signals().length).toBe(1);
+    fs.rmSync(file, { force: true });
   });
 });
