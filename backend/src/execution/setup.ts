@@ -177,13 +177,19 @@ export function analyzeShortSetup(input: SetupInput): SetupResult {
   const lowerHigh = highs.length >= 2 && highs[highs.length - 1].price < highs[highs.length - 2].price;
   const nearResistance = Math.abs(mark - resistance) <= atr * 0.6;
   const brokeSupport = support !== null && lastCandle.close < support && lastCandle.low < support;
+  const extendedNow = mark < ema20 - atr * 2;
+  const recentExtended = candles.slice(-12).some((c) => c.low < ema20 - atr * 2);
+  const pulledBack = mark >= ema20 - atr * 0.8 && mark <= ema20 + atr * 0.3;
+  const rejectedPullback = lastCandle.close < lastCandle.open && lastCandle.close <= ema20;
+  const pullbackContinuation = ema20 < ema50 && recentExtended && pulledBack && rejectedPullback && !extendedNow;
   let setupType = "none";
   if (nearResistance && lastCandle.close < lastCandle.open) setupType = "resistance_rejection";
+  else if (pullbackContinuation) setupType = "pullback_continuation";
   else if (brokeSupport) setupType = "breakdown_retest";
   else if (lowerHigh && ema20 < ema50) setupType = "lower_high_continuation";
-  else if (ema20 < ema50 && (rsi ?? 50) < 45 && mark > ema20 - atr * 2) setupType = "bearish_momentum";
+  else if (ema20 < ema50 && (rsi ?? 50) < 45 && !extendedNow) setupType = "bearish_momentum";
   if (setupType === "none") return fail({ ...base, atr, support, resistance, direction: ema20 < ema50 ? "bearish" : "neutral" }, "NO_VALID_SHORT_SETUP");
-  if (mark < ema20 - atr * 2) return fail({ ...base, atr, support, resistance, setupType, direction: "bearish" }, "EXTENDED_MOVE");
+  if (extendedNow) return fail({ ...base, atr, support, resistance, setupType, direction: "bearish" }, "EXTENDED_MOVE");
 
   const entry = snap(bid, input.tick, "down");
   if (!(entry > 0)) return fail({ ...base, atr, support, resistance, setupType }, "INVALID_ENTRY");
