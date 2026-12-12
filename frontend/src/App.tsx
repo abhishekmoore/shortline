@@ -49,6 +49,29 @@ export default function App() {
     if (res.ok) setActivity((await res.json()).events || []);
   }
 
+
+  async function loadHistory(page = 1) {
+    setHistoryLoading(true);
+    setHistoryError("");
+    const params = new URLSearchParams({ symbol: historyQuery.symbol, side: historyQuery.side, status: historyQuery.status, q: historyQuery.q, page: String(page) });
+    try {
+      const res = await fetch(`/admin/order-history?${params}`, { credentials: "include" });
+      if (!res.ok) throw new Error("history_unavailable");
+      setHistory(await res.json());
+    } catch (e: any) {
+      setHistoryError(e.message || "history_unavailable");
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+  async function syncHistory() {
+    setHistoryLoading(true);
+    const res = await fetch("/admin/order-history/sync", { method: "POST", credentials: "include" });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) setHistoryError(body.error || "sync_failed");
+    await loadHistory(1);
+  }
+
   useEffect(() => {
     fetch("/admin/session", { credentials: "include" })
       .then((r) => r.ok ? r.json() : null)
@@ -64,6 +87,7 @@ export default function App() {
     refreshAccount();
     refreshPosition();
     refreshActivity();
+    loadHistory();
     const activityTimer = setInterval(refreshActivity, 10000);
     const positionTimer = setInterval(() => {
       if (position?.flat === false) refreshPosition();
