@@ -11,6 +11,9 @@ export interface Cycle {
   hedgePrice: number | null;
   hedgeQty: number | null;
   sawFavorableSide: boolean;
+  signalTime?: number;
+  entryOrderId?: string | null;
+  hedgeOrderId?: string | null;
 }
 
 export function entryAccepted(direction: "LONG" | "SHORT", fill: number, referenceClose: number): boolean {

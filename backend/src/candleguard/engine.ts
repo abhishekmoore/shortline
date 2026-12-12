@@ -5,7 +5,9 @@ import { CandleguardStore } from "./store.js";
 import { lastFinalizedSignal } from "./heikinAshi.js";
 import { Cycle, entryAccepted, hedgeCrossed, hedgeIsVerified, markPriceSide } from "./strategy.js";
 import { applyFill, canOpenAnother, createCycle, manageCycle } from "./lifecycle.js";
-import { classifyOrder, submitOwnedOrder } from "./exchange.js";
+import { submitOwnedOrder } from "./exchange.js";
+import { isNextFinalizedCandle, sizeOrder, hedgeVerifiedLegs } from "./execution.js";
+import { candleguardConfig as cfg } from "./config.js";
 
 export class CandleguardEngine {
   state = "STOPPED";
@@ -26,7 +28,7 @@ export class CandleguardEngine {
   private ticking = false;
   private tickWait: Promise<void> | null = null;
 
-  constructor(private store: CandleguardStore, private client?: { getCandles: (s: string) => Promise<any>; getPositions: () => Promise<any>; getOpenOrders?: () => Promise<any>; getTicker?: (s: string) => Promise<any>; placeOrder?: (b: Record<string, unknown>) => Promise<any>; getOrder?: (id: string) => Promise<any>; hedgeCapability: () => Promise<{ verified: boolean; reason: string }>; verifyAccount: () => Promise<{ ok: boolean; reason: string }> }) {}
+  constructor(private store: CandleguardStore, private client?: { getCandles: (s: string) => Promise<any>; getPositions: () => Promise<any>; getOpenOrders?: () => Promise<any>; getTicker?: (s: string) => Promise<any>; placeOrder?: (b: Record<string, unknown>) => Promise<any>; getProducts?: () => Promise<any>; getOrder?: (id: string) => Promise<any>; hedgeCapability: () => Promise<{ verified: boolean; reason: string }>; verifyAccount: () => Promise<{ ok: boolean; reason: string }> }) {}
 
   health() {
     return {
@@ -113,15 +115,20 @@ async boot() {
       const price = Number(ticker?.mark_price || ticker?.close || ticker?.price);
       const positions = await this.client.getPositions();
       const candles = await this.client.getCandles(this.active.symbol);
-      const nextFinalized = Array.isArray(candles) && candles.some((c) => Number(c.time) > (this.active?.id ? 0 : 0) && Number(c.time) + 60 <= Math.floor(Date.now() / 1000));
-      if (!Number.isFinite(price) || !Array.isArray(positions)) {
+      const nextFinalized = isNextFinalizedCandle(this.active.signalTime || 0, candles, Math.floor(Date.now() / 1000));
+      if (!Number.isFinite(price) || !Array.isArray(positions) || !Array.isArray(candles)) {
         this.reconciliation = "REQUIRED";
         this.entriesEnabled = false;
         this.lastError = "ACTIVE_CYCLE_DATA_UNCERTAIN";
         return;
       }
-      const normalized = positions.map((p: any) => ({ side: String(p.side || "").toUpperCase(), size: Number(p.size ?? p.quantity) }));
+      const normalized = positions.map((p: any) => ({ symbol: p.symbol, side: String(p.side || "").toUpperCase(), size: Number(p.size ?? p.quantity) }));
       this.active = manageCycle(this.active, price, normalized, nextFinalized);
+      if (this.active.state === "HEDGE_PENDING" && this.hedgeVerified && liveOrdersEnabled()) {
+        const hedge = await submitOwnedOrder(this.client, { client_order_id: `${this.active.id}-hedge`, symbol: this.active.symbol, side: this.active.direction === "LONG" ? "sell" : "buy", size: this.active.entryQty });
+        if (hedge.submitted) this.active.hedgeOrderId = hedge.order && hedge.order.id ? String(hedge.order.id) : null;
+      }
+      if (hedgeVerifiedLegs(this.active.entryQty || 0, normalized, this.active.symbol)) this.active.state = "HEDGED";
       this.store.saveCycle(this.active);
       return;
     }
@@ -144,10 +151,13 @@ async boot() {
     this.store.recordSignal({ symbol: accepted.symbol, direction: accepted.direction, referenceClose: accepted.referenceClose, bodyRatio: null, status: this.entriesEnabled ? "ELIGIBLE" : "BLOCKED", reason: this.lastError });
     if (!this.entriesEnabled || !liveOrdersEnabled()) return;
     const cycle = createCycle({ symbol: accepted.symbol, direction: accepted.direction!, referenceClose: accepted.referenceClose!, signalTime: accepted.candleTime! });
-    const submitted = await submitOwnedOrder(this.client, { client_order_id: cycle.id, symbol: cycle.symbol, side: cycle.direction === "LONG" ? "buy" : "sell", size: 1 });
-    if (!submitted.submitted) return;
+    const product = (await this.client.getProducts?.())?.find?.((item: any) => item.symbol === accepted.symbol);
+    const sized = sizeOrder(product, cfg.maxMarginUsd, cfg.leverage, accepted.referenceClose!);
+    if (!sized.ok || !sized.quantity) { this.lastError = sized.reason || "SIZE_INVALID"; return; }
     this.active = cycle;
     this.store.saveCycle(cycle);
+    const submitted = await submitOwnedOrder(this.client, { client_order_id: cycle.id, symbol: cycle.symbol, side: cycle.direction === "LONG" ? "buy" : "sell", size: sized.quantity });
+    if (!submitted.submitted) return;
   }
 
   async shutdown() {

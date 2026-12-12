@@ -136,3 +136,27 @@ describe("CANDLEGUARD exchange boundary", () => {
     expect(reconcileRecovery({ dbCycle: null, positions: [{ symbol: "SOLUSD", side: "LONG", size: 2 }], orders: [] }).reason).toBe("UNRELATED_EXCHANGE_STATE");
   });
 });
+import { sizeOrder, isNextFinalizedCandle, hedgeVerifiedLegs } from "../src/candleguard/execution.js";
+
+describe("CANDLEGUARD execution lifecycle", () => {
+  it("sizes from contract metadata and rejects invalid contracts", () => {
+    expect(sizeOrder({ state: "live", minimum_order_size: "1", contract_value: "1", tick_size: "0.1" }, 25, 1, 100).ok).toBe(false);
+    expect(sizeOrder({ state: "live", minimum_order_size: "1", contract_value: "0.1", tick_size: "0.1" }, 25, 1, 10).ok).toBe(true);
+    expect(sizeOrder({ state: "expired" }, 25, 1, 10).reason).toBe("CONTRACT_NOT_ACTIVE");
+  });
+
+  it("detects only the next finalized candle", () => {
+    expect(isNextFinalizedCandle(60, [{ time: 60 }, { time: 120 }], 180)).toBe(true);
+    expect(isNextFinalizedCandle(60, [{ time: 1 }], 180)).toBe(false);
+  });
+
+  it("requires both hedge legs", () => {
+    expect(hedgeVerifiedLegs(2, [{ symbol: "SOLUSD", side: "LONG", size: 2 }], "SOLUSD")).toBe(false);
+    expect(hedgeVerifiedLegs(2, [{ symbol: "SOLUSD", side: "LONG", size: 2 }, { symbol: "SOLUSD", side: "SHORT", size: 2 }], "SOLUSD")).toBe(true);
+  });
+
+  it("blocks entries when a hedged cycle does not match both legs", () => {
+    const cycle = { id: "cg-1", symbol: "SOLUSD", direction: "LONG", entryQty: 2, state: "HEDGED" };
+    expect(reconcileRecovery({ dbCycle: cycle, positions: [{ symbol: "SOLUSD", side: "LONG", size: 2 }], orders: [{ client_order_id: "cg-1" }] }).reason).toBe("HEDGE_LEGS_UNMATCHED");
+  });
+});
