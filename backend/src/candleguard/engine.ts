@@ -161,7 +161,11 @@ persist: (row) => this.store.persistSignal(row),
     this.active = JSON.parse(row.payload);
     const positions = await this.client?.getPositions();
     if (!Array.isArray(positions)) { this.reconciliation = "REQUIRED"; this.entriesEnabled = false; return; }
-    this.reconciliation = "OK";
+    const owned = positions.filter((p: any) => String(p?.product_symbol || p?.symbol || "") === this.active?.symbol);
+    if (!owned.length) { this.reconciliation = "UNRESOLVED"; this.entriesEnabled = false; this.lastError = "OWNERSHIP_UNRESOLVED"; return; }
+    this.reconciliation = "UNRESOLVED";
+    this.entriesEnabled = false;
+    this.lastError = "OWNERSHIP_UNPROVEN_ENTRIES_BLOCKED";
   }
 
   evaluateSignal(symbol: string, candles: any[], nowSec: number) {

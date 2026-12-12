@@ -217,3 +217,26 @@ describe("CANDLEGUARD candle integrity", () => {
     expect(normalizeCandles([{ ...asc[0], finalized: false }], 180).reason).toBe("UNFINALIZED_CANDLE");
   });
 });
+import express from "express";
+import { createCandleguardApp } from "../src/candleguard/server.js";
+
+describe("CANDLEGUARD signals and cycles APIs", () => {
+  it("returns empty arrays and persisted rows", async () => {
+    const file = `/tmp/cg-api-${Date.now()}.db`;
+    const store = new CandleguardStore(file);
+    const engine = { active: null, health: () => ({ engine: "STOPPED" }) } as any;
+    const app = createCandleguardApp(engine, store);
+    const server = app.listen(0);
+    const port = (server.address() as any).port;
+    const empty = await fetch(`http://127.0.0.1:${port}/signals`).then((r) => r.json());
+    expect(empty.signals).toEqual([]);
+    store.persistSignal({ symbol: "SOLUSD", direction: "LONG", referenceClose: 1, bodyRatio: 0.5, status: "SIGNAL", reason: "SIGNAL", candleTime: 60 });
+    store.saveCycle({ id: "cg-1", symbol: "SOLUSD", direction: "LONG", referenceClose: 1, state: "OPEN", entryPrice: 1, entryQty: 1, hedgePrice: null, hedgeQty: null });
+    const signals = await fetch(`http://127.0.0.1:${port}/candleguard/signals`).then((r) => r.json());
+    const cycles = await fetch(`http://127.0.0.1:${port}/candleguard/cycles`).then((r) => r.json());
+    expect(signals.signals[0].symbol).toBe("SOLUSD");
+    expect(cycles.cycles[0].id).toBe("cg-1");
+    server.close();
+    fs.rmSync(file, { force: true });
+  });
+});
