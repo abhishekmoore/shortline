@@ -1,5 +1,5 @@
 #!/bin/bash
-# Root-only CANDLEGUARD installer. No arguments. Fixed paths only.
+# Root-owned CANDLEGUARD installer. No arguments. No deploy-controlled inputs.
 set -euo pipefail
 
 if [[ "${EUID}" -ne 0 ]]; then
@@ -11,33 +11,129 @@ if [[ "$#" -ne 0 ]]; then
   exit 1
 fi
 
-INSTALL_DIR="/opt/candleguard/install"
-UNIT_SRC="/opt/candleguard/install/candleguard.service"
-NGINX_SRC="/opt/candleguard/install/nginx-candleguard.conf"
+SELF="$(readlink -f "$0")"
+SELF_OWNER="$(stat -c '%U' "$SELF")"
+SELF_MODE="$(stat -c '%a' "$SELF")"
+if [[ "$SELF_OWNER" != "root" || ( "$SELF_MODE" != "750" && "$SELF_MODE" != "700" ) ]]; then
+  echo "ERROR: installer must be root-owned and mode 0750 or stricter"
+  exit 1
+fi
+if [[ -w "$SELF" && "$(stat -c '%U' "$SELF")" != "root" ]]; then
+  echo "ERROR: installer is writable by a non-root user"
+  exit 1
+fi
+
 UNIT_DST="/etc/systemd/system/candleguard.service"
+DROPIN_DIR="/etc/systemd/system/candleguard.service.d"
 NGINX_SNIPPET="/etc/nginx/snippets/candleguard.conf"
 SITE="/etc/nginx/sites-available/shortline"
 ENV_FILE="/opt/candleguard/.env"
 DATA_DIR="/opt/candleguard/data"
+APP_DIR="/opt/candleguard/app"
+SUDOERS="/etc/sudoers.d/candleguard-install"
 
-[[ -f "$UNIT_SRC" ]] || { echo "ERROR: missing $UNIT_SRC"; exit 1; }
-[[ -f "$NGINX_SRC" ]] || { echo "ERROR: missing $NGINX_SRC"; exit 1; }
+if [[ -d "$DROPIN_DIR" ]]; then
+  echo "ERROR: unexpected systemd drop-in directory $DROPIN_DIR"
+  exit 1
+fi
 [[ -f "$SITE" ]] || { echo "ERROR: missing $SITE"; exit 1; }
 
-if grep -Eq '/opt/shortline|shortline-new|systemctl restart shortline' "$UNIT_SRC" "$NGINX_SRC"; then
-  echo "ERROR: installer sources reference Shortline paths"
-  exit 1
-fi
-if ! grep -q '^WorkingDirectory=/opt/candleguard/app/backend$' "$UNIT_SRC"; then
-  echo "ERROR: unit WorkingDirectory is not the fixed CANDLEGUARD path"
-  exit 1
-fi
-if ! grep -q '^ExecStart=/usr/bin/node dist/candleguard/main.js$' "$UNIT_SRC"; then
-  echo "ERROR: unit ExecStart is not the fixed CANDLEGUARD entry point"
-  exit 1
-fi
+UNIT_EXPECTED='[Unit]
+Description=CANDLEGUARD 1M Trading Engine
+After=network-online.target
+Wants=network-online.target
 
-install -d -o deploy -g deploy -m 0750 /opt/candleguard "$INSTALL_DIR" "$DATA_DIR" /opt/candleguard/app
+[Service]
+Type=simple
+User=deploy
+Group=deploy
+WorkingDirectory=/opt/candleguard/app/backend
+EnvironmentFile=/opt/candleguard/.env
+ExecStart=/usr/bin/node dist/candleguard/main.js
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=60
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+'
+
+NGINX_EXPECTED='location /candleguard/ {
+  proxy_pass http://127.0.0.1:8082;
+  proxy_http_version 1.1;
+  proxy_set_header Host $host;
+  proxy_set_header X-Real-IP $remote_addr;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+}
+'
+
+python3 - "$UNIT_EXPECTED" << 'PY'
+import sys
+text = sys.argv[1]
+allowed = {
+    "Unit": {"Description", "After", "Wants"},
+    "Service": {"Type", "User", "Group", "WorkingDirectory", "EnvironmentFile", "ExecStart", "Restart", "RestartSec", "KillSignal", "TimeoutStopSec", "NoNewPrivileges"},
+    "Install": {"WantedBy"},
+}
+required = {
+    "Type": "simple",
+    "User": "deploy",
+    "Group": "deploy",
+    "WorkingDirectory": "/opt/candleguard/app/backend",
+    "EnvironmentFile": "/opt/candleguard/.env",
+    "ExecStart": "/usr/bin/node dist/candleguard/main.js",
+    "Restart": "always",
+    "WantedBy": "multi-user.target",
+}
+section = None
+seen = {}
+for raw in text.splitlines():
+    line = raw.strip()
+    if not line:
+        continue
+    if line.startswith("[") and line.endswith("]"):
+        section = line[1:-1]
+        if section not in allowed:
+            raise SystemExit(f"ERROR: unexpected section {section}")
+        continue
+    if "=" not in line or section is None:
+        raise SystemExit(f"ERROR: invalid unit line {line}")
+    key, value = line.split("=", 1)
+    if key not in allowed[section]:
+        raise SystemExit(f"ERROR: unexpected directive {key}")
+    if key in {"ExecStartPre", "ExecStartPost", "ExecStop", "Environment"}:
+        raise SystemExit(f"ERROR: forbidden directive {key}")
+    seen[key] = value
+for key, value in required.items():
+    if seen.get(key) != value:
+        raise SystemExit(f"ERROR: {key} must be {value}")
+print("unit validation ok")
+PY
+
+python3 - "$NGINX_EXPECTED" << 'PY'
+import sys
+text = sys.argv[1].strip() + "\n"
+expected = """location /candleguard/ {
+  proxy_pass http://127.0.0.1:8082;
+  proxy_http_version 1.1;
+  proxy_set_header Host $host;
+  proxy_set_header X-Real-IP $remote_addr;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+}
+"""
+if text != expected:
+    raise SystemExit("ERROR: nginx snippet does not match the approved fixed content")
+if "8080" in text or "8081" in text or "/opt/shortline" in text:
+    raise SystemExit("ERROR: nginx snippet references Shortline")
+print("nginx validation ok")
+PY
+
+install -d -o root -g root -m 0755 /opt/candleguard
+install -d -o deploy -g deploy -m 0750 "$DATA_DIR" "$APP_DIR"
 
 if [[ ! -f "$ENV_FILE" ]]; then
   cat > "$ENV_FILE" << 'ENVEOF'
@@ -57,14 +153,22 @@ ENVEOF
 else
   echo "Existing env preserved"
 fi
+if grep -q '^CANDLEGUARD_LIVE_ORDERS=true$' "$ENV_FILE"; then
+  echo "ERROR: existing env enables live orders. Refusing to continue."
+  exit 1
+fi
 
-install -m 0644 "$UNIT_SRC" "$UNIT_DST"
+printf '%s' "$UNIT_EXPECTED" > "$UNIT_DST"
+chown root:root "$UNIT_DST"
+chmod 644 "$UNIT_DST"
 systemd-analyze verify "$UNIT_DST"
 systemctl daemon-reload
 systemctl enable candleguard
 
-install -d -m 0755 /etc/nginx/snippets
-install -m 0644 "$NGINX_SRC" "$NGINX_SNIPPET"
+install -d -o root -g root -m 0755 /etc/nginx/snippets
+printf '%s' "$NGINX_EXPECTED" > "$NGINX_SNIPPET"
+chown root:root "$NGINX_SNIPPET"
+chmod 644 "$NGINX_SNIPPET"
 if ! grep -q 'include /etc/nginx/snippets/candleguard.conf;' "$SITE"; then
   python3 - << 'PY'
 from pathlib import Path
@@ -79,6 +183,10 @@ PY
 fi
 nginx -t
 systemctl reload nginx
+
+if [[ -f "$SUDOERS" ]]; then
+  visudo -cf "$SUDOERS"
+fi
 
 echo "CANDLEGUARD infrastructure installed"
 echo "Service enabled, not started"
