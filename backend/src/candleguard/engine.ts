@@ -30,6 +30,7 @@ export class CandleguardEngine {
       account: this.accountVerified ? "VERIFIED" : "UNVERIFIED",
       entriesEnabled: this.entriesEnabled,
       liveOrders: candleguardConfig.liveOrders,
+      credentialsAvailable: credentialsPresent(),
       uptimeSec: Math.floor((Date.now() - this.startedAt) / 1000),
       lastHeartbeat: this.lastHeartbeat,
       lastCandleTs: this.lastCandleTs,
@@ -38,13 +39,34 @@ export class CandleguardEngine {
     };
   }
 
-  async start() {
-    this.state = "STARTING";
+  async boot() {
+    if (process.env.CANDLEGUARD_ENABLED === "false") {
+      this.state = "DISABLED";
+      this.entriesEnabled = false;
+      return { ok: true, state: this.state };
+    }
     if (!credentialsPresent()) {
-      this.state = "STOPPED";
+      this.state = "IDLE_NO_CREDENTIALS";
+      this.entriesEnabled = false;
+      this.lastError = "CREDENTIALS_MISSING";
+      return { ok: true, state: this.state };
+    }
+    return this.start();
+  }
+
+  async start() {
+    if (process.env.CANDLEGUARD_ENABLED === "false") {
+      this.state = "DISABLED";
+      this.entriesEnabled = false;
+      return { ok: false, error: "DISABLED" };
+    }
+    if (!credentialsPresent()) {
+      this.state = "IDLE_NO_CREDENTIALS";
+      this.entriesEnabled = false;
       this.lastError = "CREDENTIALS_MISSING";
       return { ok: false, error: this.lastError };
     }
+    this.state = "STARTING";
     try {
       const account = await this.client?.verifyAccount();
       this.accountVerified = Boolean(account?.ok);

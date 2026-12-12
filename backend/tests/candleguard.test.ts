@@ -49,3 +49,30 @@ describe("CANDLEGUARD", () => {
     fs.rmSync(file, { force: true });
   });
 });
+describe("CANDLEGUARD startup safeguards", () => {
+  it("stays idle without credentials and does not call Delta", async () => {
+    const file = `/tmp/cg-boot-${Date.now()}.db`;
+    const store = new CandleguardStore(file);
+    let calls = 0;
+    const client = { getCandles: async () => [], getPositions: async () => [], hedgeCapability: async () => { calls += 1; return { verified: false, reason: "x" }; }, verifyAccount: async () => { calls += 1; return { ok: true, reason: "x" }; } };
+    delete process.env.SHYTOON_SUBACCOUNT_DELTA_KEY;
+    delete process.env.SHYTOON_SUBACCOUNT_DELTA_SECRET;
+    delete process.env.SHYTOON_SUBACCOUNT_DELTA_ID;
+    const engine = new CandleguardEngine(store, client);
+    const result = await engine.boot();
+    expect(result).toEqual({ ok: true, state: "IDLE_NO_CREDENTIALS" });
+    expect(engine.entriesEnabled).toBe(false);
+    expect(calls).toBe(0);
+    fs.rmSync(file, { force: true });
+  });
+
+  it("stays disabled when configuration disables the engine", async () => {
+    process.env.CANDLEGUARD_ENABLED = "false";
+    const file = `/tmp/cg-disabled-${Date.now()}.db`;
+    const engine = new CandleguardEngine(new CandleguardStore(file));
+    expect((await engine.boot()).state).toBe("DISABLED");
+    expect(engine.entriesEnabled).toBe(false);
+    delete process.env.CANDLEGUARD_ENABLED;
+    fs.rmSync(file, { force: true });
+  });
+});

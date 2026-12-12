@@ -9,6 +9,8 @@ const store = new CandleguardStore();
 const client = new CandleguardClient();
 const engine = new CandleguardEngine(store, client);
 const app = createCandleguardApp(engine, store);
+
 app.listen(candleguardConfig.port, () => {
   console.log(`CANDLEGUARD listening on ${candleguardConfig.port}`);
+  void engine.boot();
 });
