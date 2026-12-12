@@ -1,0 +1,85 @@
+#!/bin/bash
+# Root-only CANDLEGUARD installer. No arguments. Fixed paths only.
+set -euo pipefail
+
+if [[ "${EUID}" -ne 0 ]]; then
+  echo "ERROR: run as root"
+  exit 1
+fi
+if [[ "$#" -ne 0 ]]; then
+  echo "ERROR: this installer accepts no arguments"
+  exit 1
+fi
+
+INSTALL_DIR="/opt/candleguard/install"
+UNIT_SRC="/opt/candleguard/install/candleguard.service"
+NGINX_SRC="/opt/candleguard/install/nginx-candleguard.conf"
+UNIT_DST="/etc/systemd/system/candleguard.service"
+NGINX_SNIPPET="/etc/nginx/snippets/candleguard.conf"
+SITE="/etc/nginx/sites-available/shortline"
+ENV_FILE="/opt/candleguard/.env"
+DATA_DIR="/opt/candleguard/data"
+
+[[ -f "$UNIT_SRC" ]] || { echo "ERROR: missing $UNIT_SRC"; exit 1; }
+[[ -f "$NGINX_SRC" ]] || { echo "ERROR: missing $NGINX_SRC"; exit 1; }
+[[ -f "$SITE" ]] || { echo "ERROR: missing $SITE"; exit 1; }
+
+if grep -Eq '/opt/shortline|shortline-new|systemctl restart shortline' "$UNIT_SRC" "$NGINX_SRC"; then
+  echo "ERROR: installer sources reference Shortline paths"
+  exit 1
+fi
+if ! grep -q '^WorkingDirectory=/opt/candleguard/app/backend$' "$UNIT_SRC"; then
+  echo "ERROR: unit WorkingDirectory is not the fixed CANDLEGUARD path"
+  exit 1
+fi
+if ! grep -q '^ExecStart=/usr/bin/node dist/candleguard/main.js$' "$UNIT_SRC"; then
+  echo "ERROR: unit ExecStart is not the fixed CANDLEGUARD entry point"
+  exit 1
+fi
+
+install -d -o deploy -g deploy -m 0750 /opt/candleguard "$INSTALL_DIR" "$DATA_DIR" /opt/candleguard/app
+
+if [[ ! -f "$ENV_FILE" ]]; then
+  cat > "$ENV_FILE" << 'ENVEOF'
+SHYTOON_SUBACCOUNT_DELTA_ID=
+SHYTOON_SUBACCOUNT_DELTA_KEY=
+SHYTOON_SUBACCOUNT_DELTA_SECRET=
+CANDLEGUARD_ENABLED=true
+CANDLEGUARD_LIVE_ORDERS=false
+CANDLEGUARD_TIMEFRAME=1m
+CANDLEGUARD_MAX_ACTIVE_CYCLES=1
+CANDLEGUARD_PORT=8082
+CANDLEGUARD_DATABASE_PATH=/opt/candleguard/data/candleguard.db
+ENVEOF
+  chown deploy:deploy "$ENV_FILE"
+  chmod 600 "$ENV_FILE"
+  echo "Created placeholder env with live orders disabled"
+else
+  echo "Existing env preserved"
+fi
+
+install -m 0644 "$UNIT_SRC" "$UNIT_DST"
+systemd-analyze verify "$UNIT_DST"
+systemctl daemon-reload
+systemctl enable candleguard
+
+install -d -m 0755 /etc/nginx/snippets
+install -m 0644 "$NGINX_SRC" "$NGINX_SNIPPET"
+if ! grep -q 'include /etc/nginx/snippets/candleguard.conf;' "$SITE"; then
+  python3 - << 'PY'
+from pathlib import Path
+p = Path("/etc/nginx/sites-available/shortline")
+text = p.read_text()
+needle = "  location / {\n"
+insert = "  include /etc/nginx/snippets/candleguard.conf;\n\n"
+if needle not in text:
+    raise SystemExit("ERROR: could not find fixed SPA location in Shortline site")
+p.write_text(text.replace(needle, insert + needle, 1))
+PY
+fi
+nginx -t
+systemctl reload nginx
+
+echo "CANDLEGUARD infrastructure installed"
+echo "Service enabled, not started"
+echo "Shortline services were not restarted"
