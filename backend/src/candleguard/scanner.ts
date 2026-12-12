@@ -1,36 +1,67 @@
-import { lastFinalizedSignal } from "./heikinAshi.js";
+import { heikinAshi } from "./heikinAshi.js";
+
+export function finalizedCandles(candles: any[], nowSec: number, timeframeSec = 60) {
+  return (Array.isArray(candles) ? candles : [])
+    .filter((c) => Number.isFinite(Number(c?.time)) && Number(c.time) + timeframeSec <= nowSec)
+    .sort((a, b) => Number(a.time) - Number(b.time));
+}
 
 export async function scanOnce(input: {
   symbols: string[];
   nowSec: number;
   lastProcessed: Map<string, number>;
-  activeCycle: boolean;
+  maxActiveCycles: number;
+  activeCount: number;
   getCandles: (symbol: string) => Promise<any[]>;
+  persist: (symbol: string, candleTime: number, row: any) => void;
 }) {
-  const results = [];
+  const results: any[] = [];
+  let accepted = input.activeCount;
+  let latestFinalized = 0;
+  let retrieved = 0;
   for (const symbol of input.symbols) {
     try {
-      const candles = await input.getCandles(symbol);
-      const signal = lastFinalizedSignal(Array.isArray(candles) ? candles : [], input.nowSec);
-      if (!signal) {
-        results.push({ symbol, accepted: false, reason: "NO_FINALIZED_CANDLE" });
+      const raw = await input.getCandles(symbol);
+      if (!Array.isArray(raw) || raw.length < 2) {
+        results.push({ symbol, accepted: false, reason: "INSUFFICIENT_HISTORY", retrieved: true });
         continue;
       }
-      if (input.lastProcessed.get(symbol) === signal.referenceTime) {
-        results.push({ symbol, accepted: false, reason: "DUPLICATE_CANDLE", candleTime: signal.referenceTime });
+      retrieved += 1;
+      const closed = finalizedCandles(raw, input.nowSec);
+      if (!closed.length) {
+        results.push({ symbol, accepted: false, reason: "NO_FINALIZED_CANDLE", retrieved: true });
         continue;
       }
-      input.lastProcessed.set(symbol, signal.referenceTime);
-      if (signal.signal.direction === "SKIP") {
-        results.push({ symbol, accepted: false, reason: "SKIP", direction: "SKIP", referenceClose: signal.referenceClose, candleTime: signal.referenceTime });
-      } else if (input.activeCycle) {
-        results.push({ symbol, accepted: false, reason: "ACTIVE_CYCLE_EXISTS", direction: signal.signal.direction, referenceClose: signal.referenceClose, candleTime: signal.referenceTime });
-      } else {
-        results.push({ symbol, accepted: true, reason: "SIGNAL", direction: signal.signal.direction, referenceClose: signal.referenceClose, candleTime: signal.referenceTime });
+      latestFinalized = Math.max(latestFinalized, Number(closed[closed.length - 1].time));
+      const last = input.lastProcessed.get(symbol) || 0;
+      const pending = closed.filter((c) => Number(c.time) > last);
+      if (!pending.length) {
+        results.push({ symbol, accepted: false, reason: "NO_NEW_CANDLE", candleTime: Number(closed[closed.length - 1].time), retrieved: true });
+        continue;
+      }
+      if (last && Number(pending[0].time) - last > 60) {
+        results.push({ symbol, accepted: false, reason: "HISTORY_GAP", candleTime: Number(pending[0].time), retrieved: true });
+      }
+      const ha = heikinAshi(closed);
+      for (const candle of pending) {
+        const signal = ha.find((item) => item.time === candle.time);
+        if (!signal) continue;
+        const reason = signal.direction === "SKIP" ? "SKIP" : accepted >= input.maxActiveCycles ? "ACTIVE_CYCLE_EXISTS" : "SIGNAL";
+        const row = { symbol, direction: signal.direction, referenceClose: candle.close, bodyRatio: signal.bodyRatio, status: reason === "SIGNAL" ? "SIGNAL" : "REJECTED", reason, candleTime: candle.time };
+        input.persist(symbol, candle.time, row);
+        input.lastProcessed.set(symbol, candle.time);
+        if (reason === "SIGNAL") accepted += 1;
+        results.push({ ...row, accepted: reason === "SIGNAL", evaluated: true, retrieved: true });
       }
     } catch (error: any) {
-      results.push({ symbol, accepted: false, reason: "MARKET_DATA_FAILED", error: error?.message || "failed" });
+      results.push({ symbol, accepted: false, reason: "MARKET_DATA_FAILED", error: error?.message || "failed", retrieved: false });
     }
   }
-  return results;
+  return { results, latestFinalized, retrieved };
+}
+
+export function freshness(input: { retrieved: number; failed: number; latestFinalized: number; nowSec: number }) {
+  if (input.retrieved === 0 || input.failed > 0 && input.retrieved === 0) return "STALE";
+  if (!input.latestFinalized) return "STALE";
+  return input.nowSec - input.latestFinalized <= 120 ? "FRESH" : "STALE";
 }

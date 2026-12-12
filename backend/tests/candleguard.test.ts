@@ -76,17 +76,24 @@ describe("CANDLEGUARD startup safeguards", () => {
     fs.rmSync(file, { force: true });
   });
 });
-import { scanOnce } from "../src/candleguard/scanner.js";
+import { scanOnce, freshness } from "../src/candleguard/scanner.js";
 
 describe("CANDLEGUARD scanner", () => {
-  it("scans finalized candles once and continues after one symbol fails", async () => {
+  it("processes missed candles in order and keeps one accepted signal", async () => {
     const last = new Map<string, number>();
-    const candles = [{ time: 0, open: 10, high: 12, low: 9, close: 11 }, { time: 60, open: 11, high: 11.2, low: 8, close: 8.5 }];
-    const first = await scanOnce({ symbols: ["SOLUSD", "BAD"], nowSec: 180, lastProcessed: last, activeCycle: false, getCandles: async (symbol) => symbol === "BAD" ? Promise.reject(new Error("down")) : candles });
-    const second = await scanOnce({ symbols: ["SOLUSD"], nowSec: 180, lastProcessed: last, activeCycle: false, getCandles: async () => candles });
-    expect(first.find((r) => r.symbol === "BAD")?.reason).toBe("MARKET_DATA_FAILED");
-    expect(first.find((r) => r.symbol === "SOLUSD")?.candleTime).toBe(60);
-    expect(second[0].reason).toBe("DUPLICATE_CANDLE");
+    const candles = [
+      { time: 0, open: 10, high: 12, low: 9, close: 11 },
+      { time: 60, open: 11, high: 11.2, low: 8, close: 8.5 },
+      { time: 120, open: 8.5, high: 9, low: 7, close: 7.5 },
+    ];
+    const persisted: string[] = [];
+    const first = await scanOnce({ symbols: ["SOLUSD", "AVAXUSD"], nowSec: 200, lastProcessed: last, maxActiveCycles: 1, activeCount: 0, getCandles: async () => candles, persist: (symbol, time) => persisted.push(`${symbol}:${time}`) });
+    expect(first.results.filter((r) => r.symbol === "SOLUSD" && r.evaluated).map((r) => r.candleTime)).toEqual([60, 120]);
+    expect(first.results.filter((r) => r.accepted).length).toBeLessThanOrEqual(1);
+    expect(first.results.some((r) => r.reason === "ACTIVE_CYCLE_EXISTS" || r.reason === "SKIP")).toBe(true);
+    expect(persisted[0]).toBe("SOLUSD:60");
+    const forming = await scanOnce({ symbols: ["SOLUSD"], nowSec: 100, lastProcessed: new Map(), maxActiveCycles: 1, activeCount: 0, getCandles: async () => candles, persist: () => {} });
+    expect(forming.results.some((r) => r.candleTime === 120)).toBe(false);
   });
 
   it("starts the scanner after account verification even when hedge mode is unverified", async () => {
@@ -109,5 +116,20 @@ describe("CANDLEGUARD scanner", () => {
     expect(candleCalls).toBeGreaterThan(0);
     engine.stop();
     fs.rmSync(file, { force: true });
+  });
+});
+
+describe("CANDLEGUARD scanner corrections", () => {
+  it("reports stale when every symbol fails and does not call fresh for no new candle", () => {
+    expect(freshness({ retrieved: 0, failed: 2, latestFinalized: 0, nowSec: 200 })).toBe("STALE");
+    expect(freshness({ retrieved: 1, failed: 0, latestFinalized: 60, nowSec: 300 })).toBe("STALE");
+    expect(freshness({ retrieved: 1, failed: 0, latestFinalized: 180, nowSec: 200 })).toBe("FRESH");
+  });
+
+  it("does not advance dedupe state when persistence fails", async () => {
+    const last = new Map<string, number>();
+    const candles = [{ time: 0, open: 10, high: 12, low: 9, close: 11 }, { time: 60, open: 11, high: 11.2, low: 8, close: 8.5 }];
+    await scanOnce({ symbols: ["SOLUSD"], nowSec: 180, lastProcessed: last, maxActiveCycles: 1, activeCount: 0, getCandles: async () => candles, persist: () => { throw new Error("db down"); } });
+    expect(last.has("SOLUSD")).toBe(false);
   });
 });

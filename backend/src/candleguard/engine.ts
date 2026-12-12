@@ -1,7 +1,7 @@
 import { candleguardConfig, credentialsPresent } from "./config.js";
 import { CandleguardStore } from "./store.js";
 import { lastFinalizedSignal } from "./heikinAshi.js";
-import { scanOnce } from "./scanner.js";
+import { scanOnce, freshness } from "./scanner.js";
 import { Cycle, entryAccepted, hedgeCrossed, hedgeIsVerified, markPriceSide } from "./strategy.js";
 
 export class CandleguardEngine {
@@ -117,20 +117,31 @@ export class CandleguardEngine {
     this.scanning = true;
     try {
       const symbols = candleguardConfig.allowedSymbols.filter((s) => !candleguardConfig.excluded.has(s));
-      const results = await scanOnce({ symbols, nowSec: Math.floor(Date.now() / 1000), lastProcessed: this.lastProcessed, activeCycle: Boolean(this.active), getCandles: (symbol) => this.client!.getCandles(symbol) });
+      const nowSec = Math.floor(Date.now() / 1000);
+      const scanned = await scanOnce({
+        symbols,
+        nowSec,
+        lastProcessed: this.lastProcessed,
+        maxActiveCycles: candleguardConfig.maxActiveCycles,
+        activeCount: this.active ? 1 : 0,
+        getCandles: (symbol) => this.client!.getCandles(symbol),
+        persist: (symbol, candleTime, row) => {
+          this.store.recordSignal(row);
+          this.store.markProcessed(symbol, candleTime);
+        },
+      });
       this.lastPollAt = new Date().toISOString();
-      this.symbolsScanned = results.length;
-      this.candlesEvaluated += results.filter((r) => r.candleTime).length;
-      this.marketFresh = results.some((r) => r.reason !== "MARKET_DATA_FAILED");
-      const latest = results.map((r) => r.candleTime).filter(Boolean).sort().at(-1);
-      if (latest) this.lastCandleTs = new Date(Number(latest) * 1000).toISOString();
-      for (const result of results) {
-        if (result.candleTime) this.store.markProcessed(result.symbol, result.candleTime);
-        if (result.reason === "SIGNAL") this.signalsGenerated += 1;
-        else this.signalsRejected += 1;
-        if (result.direction) this.store.recordSignal({ symbol: result.symbol, direction: result.direction, referenceClose: result.referenceClose, bodyRatio: null, status: result.accepted ? "SIGNAL" : "REJECTED", reason: result.reason });
-        if (result.reason === "MARKET_DATA_FAILED") this.lastError = result.error || result.reason;
-      }
+      this.symbolsScanned = new Set(scanned.results.map((r) => r.symbol)).size;
+      this.candlesEvaluated += scanned.results.filter((r) => r.evaluated).length;
+      this.signalsGenerated += scanned.results.filter((r) => r.reason === "SIGNAL").length;
+      this.signalsRejected += scanned.results.filter((r) => r.evaluated && r.reason !== "SIGNAL").length;
+      const failed = scanned.results.filter((r) => r.reason === "MARKET_DATA_FAILED").length;
+      this.marketFresh = freshness({ retrieved: scanned.retrieved, failed, latestFinalized: scanned.latestFinalized, nowSec }) === "FRESH";
+      if (scanned.latestFinalized) this.lastCandleTs = new Date(scanned.latestFinalized * 1000).toISOString();
+      if (failed && scanned.retrieved === 0) this.lastError = "MARKET_DATA_FAILED";
+      else if (scanned.retrieved) this.lastError = this.hedgeVerified ? null : "HEDGE_MODE_UNVERIFIED_ENTRIES_BLOCKED";
+    } catch (error: any) {
+      this.lastError = error?.message || "SCANNER_FAILED";
     } finally {
       this.scanning = false;
     }
