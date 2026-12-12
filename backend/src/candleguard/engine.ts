@@ -11,6 +11,9 @@ export class CandleguardEngine {
   accountVerified = false;
   exchangeConnected = false;
   marketFresh = false;
+  marketDataState = "STALE";
+  fetchCount = 0;
+  failureCount = 0;
   reconciliation = "REQUIRED";
   lastHeartbeat = new Date().toISOString();
   lastCandleTs: string | null = null;
@@ -34,7 +37,9 @@ export class CandleguardEngine {
       process: "UP",
       engine: this.state,
       exchange: this.exchangeConnected ? "CONNECTED" : "DISCONNECTED",
-      marketData: this.marketFresh ? "FRESH" : "STALE",
+      marketData: this.marketDataState,
+      fetchCount: this.fetchCount,
+      failureCount: this.failureCount,
       reconciliation: this.reconciliation,
       hedgeMode: this.hedgeVerified ? "VERIFIED" : "UNVERIFIED",
       account: this.accountVerified ? "VERIFIED" : "UNVERIFIED",
@@ -125,20 +130,19 @@ export class CandleguardEngine {
         maxActiveCycles: candleguardConfig.maxActiveCycles,
         activeCount: this.active ? 1 : 0,
         getCandles: (symbol) => this.client!.getCandles(symbol),
-        persist: (symbol, candleTime, row) => {
-          this.store.recordSignal(row);
-          this.store.markProcessed(symbol, candleTime);
-        },
+persist: (row) => this.store.persistSignal(row),
       });
       this.lastPollAt = new Date().toISOString();
       this.symbolsScanned = new Set(scanned.results.map((r) => r.symbol)).size;
       this.candlesEvaluated += scanned.results.filter((r) => r.evaluated).length;
       this.signalsGenerated += scanned.results.filter((r) => r.reason === "SIGNAL").length;
       this.signalsRejected += scanned.results.filter((r) => r.evaluated && r.reason !== "SIGNAL").length;
-      const failed = scanned.results.filter((r) => r.reason === "MARKET_DATA_FAILED").length;
-      this.marketFresh = freshness({ retrieved: scanned.retrieved, failed, latestFinalized: scanned.latestFinalized, nowSec }) === "FRESH";
+      this.fetchCount = scanned.retrieved;
+      this.failureCount = scanned.failed;
+      this.marketDataState = freshness({ retrieved: scanned.retrieved, failed: scanned.failed, noNew: scanned.noNew, latestFinalized: scanned.latestFinalized, nowSec });
+      this.marketFresh = this.marketDataState === "FRESH";
       if (scanned.latestFinalized) this.lastCandleTs = new Date(scanned.latestFinalized * 1000).toISOString();
-      if (failed && scanned.retrieved === 0) this.lastError = "MARKET_DATA_FAILED";
+      if (scanned.failed && scanned.retrieved === 0) this.lastError = "MARKET_DATA_FAILED";
       else if (scanned.retrieved) this.lastError = this.hedgeVerified ? null : "HEDGE_MODE_UNVERIFIED_ENTRIES_BLOCKED";
     } catch (error: any) {
       this.lastError = error?.message || "SCANNER_FAILED";

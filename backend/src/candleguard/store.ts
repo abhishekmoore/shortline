@@ -44,6 +44,9 @@ export class CandleguardStore {
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
       );
     `);
+    const cols = this.db.prepare(`PRAGMA table_info(cg_signals)`).all() as { name: string }[];
+    if (!cols.some((c) => c.name === "candle_time")) this.db.exec(`ALTER TABLE cg_signals ADD COLUMN candle_time INTEGER`);
+    this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS cg_signals_symbol_candle ON cg_signals(symbol, candle_time) WHERE candle_time IS NOT NULL`);
   }
   saveCycle(cycle: any) {
     this.db.prepare(`INSERT INTO cg_cycles (id, symbol, direction, reference_close, state, entry_price, entry_qty, hedge_price, hedge_qty, payload, updated_at)
@@ -53,7 +56,14 @@ export class CandleguardStore {
   }
   active() { return this.db.prepare(`SELECT * FROM cg_cycles WHERE state NOT IN ('CLOSED') ORDER BY updated_at DESC LIMIT 1`).get(); }
   signals(limit = 100) { return this.db.prepare(`SELECT * FROM cg_signals ORDER BY id DESC LIMIT ?`).all(limit); }
-  recordSignal(row: any) { this.db.prepare(`INSERT INTO cg_signals (symbol, direction, reference_close, body_ratio, status, reason) VALUES (?, ?, ?, ?, ?, ?)`).run(row.symbol, row.direction, row.referenceClose, row.bodyRatio, row.status, row.reason); }
+  recordSignal(row: any) { this.persistSignal(row); }
+  persistSignal(row: any) {
+    const tx = this.db.transaction(() => {
+      this.db.prepare(`INSERT OR IGNORE INTO cg_signals (symbol, direction, reference_close, body_ratio, status, reason, candle_time) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(row.symbol, row.direction, row.referenceClose, row.bodyRatio, row.status, row.reason, row.candleTime ?? null);
+      if (row.candleTime != null) this.db.prepare(`INSERT INTO cg_processed (symbol, candle_time) VALUES (?, ?) ON CONFLICT(symbol) DO UPDATE SET candle_time=excluded.candle_time`).run(row.symbol, row.candleTime);
+    });
+    tx();
+  }
   event(cycleId: string, event: string, details: unknown) { this.db.prepare(`INSERT INTO cg_events (cycle_id, event, details) VALUES (?, ?, ?)`).run(cycleId, event, JSON.stringify(details)); }
   processed(): Map<string, number> {
     const rows = this.db.prepare(`SELECT symbol, candle_time FROM cg_processed`).all() as { symbol: string; candle_time: number }[];
