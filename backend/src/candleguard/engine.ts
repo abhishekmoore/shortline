@@ -97,8 +97,12 @@ export class CandleguardEngine {
       this.exchangeConnected = true;
       await this.recover();
       this.state = "RUNNING";
-      this.entriesEnabled = this.hedgeVerified && this.reconciliation === "OK" && this.marketFresh && candleguardConfig.liveOrders;
-      this.lastError = this.hedgeVerified ? null : "HEDGE_MODE_UNVERIFIED_ENTRIES_BLOCKED";
+      this.entriesEnabled = this.accountVerified && this.reconciliation === "OK" && this.hedgeVerified && this.marketFresh && candleguardConfig.liveOrders;
+      if (!this.accountVerified) this.lastError = "ACCOUNT_UNVERIFIED";
+      else if (this.reconciliation !== "OK") this.lastError = this.lastError || "RECONCILIATION_REQUIRED";
+      else if (!this.hedgeVerified) this.lastError = "HEDGE_MODE_UNVERIFIED_ENTRIES_BLOCKED";
+      else if (!this.marketFresh) this.lastError = "MARKET_DATA_NOT_FRESH";
+      else this.lastError = null;
       this.startScanner();
       return { ok: true, state: this.state, entriesEnabled: this.entriesEnabled };
     } catch (e: any) {
@@ -148,6 +152,9 @@ persist: (row) => this.store.persistSignal(row),
       else this.lastError = null;
       this.entriesEnabled = this.hedgeVerified && this.reconciliation === "OK" && this.marketFresh && candleguardConfig.liveOrders;
     } catch (error: any) {
+      this.entriesEnabled = false;
+      this.marketFresh = false;
+      this.marketDataState = "STALE";
       this.lastError = error?.message || "SCANNER_FAILED";
     } finally {
       this.scanning = false;

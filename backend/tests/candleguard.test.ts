@@ -299,3 +299,32 @@ describe("CANDLEGUARD signed position size", () => {
     expect(short.lastError).toBe("UNMANAGED_EXCHANGE_EXPOSURE");
   });
 });
+describe("CANDLEGUARD scanner fail closed", () => {
+  it("disables entries when a later scan throws", async () => {
+    const file = `/tmp/cg-scan-${Date.now()}.db`;
+    const store = new CandleguardStore(file);
+    let calls = 0;
+    const engine = new CandleguardEngine(store, {
+      getCandles: async () => { calls += 1; if (calls > 1) throw new Error("boom"); return [{ time: 0, open: 1, high: 2, low: 0.5, close: 1 }, { time: 60, open: 1, high: 2, low: 0.5, close: 1.1 }]; },
+      getPositions: async () => [],
+      hedgeCapability: async () => ({ verified: true, reason: "ok" }),
+      verifyAccount: async () => ({ ok: true, reason: "ok" }),
+    });
+    engine.hedgeVerified = true;
+    engine.reconciliation = "OK";
+    engine.accountVerified = true;
+    engine.entriesEnabled = true;
+    engine.scannerRunning = true;
+    (engine as any).client = engine["client"];
+    const cfg = await import("../src/candleguard/config.js");
+    const original = cfg.candleguardConfig.allowedSymbols;
+    Object.defineProperty(cfg.candleguardConfig, "allowedSymbols", { configurable: true, get() { throw new Error("scanner boom"); } });
+    engine.entriesEnabled = true;
+    await engine.scan();
+    expect(engine.entriesEnabled).toBe(false);
+    expect(engine.marketDataState).toBe("STALE");
+    expect(engine.lastError).toBe("scanner boom");
+    Object.defineProperty(cfg.candleguardConfig, "allowedSymbols", { configurable: true, value: original });
+    fs.rmSync(file, { force: true });
+  });
+});
