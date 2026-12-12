@@ -9,6 +9,7 @@ export default defineConfig({
     proxy: {
       "/admin": "http://localhost:8080",
       "/health": "http://localhost:8080",
+      "/candleguard": "http://localhost:8082",
     },
   },
 });

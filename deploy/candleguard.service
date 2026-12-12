@@ -1,0 +1,18 @@
+[Unit]
+Description=CANDLEGUARD 1M Trading Engine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=deploy
+WorkingDirectory=/opt/candleguard/app/backend
+EnvironmentFile=/opt/candleguard/.env
+ExecStart=/usr/bin/node dist/candleguard/main.js
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

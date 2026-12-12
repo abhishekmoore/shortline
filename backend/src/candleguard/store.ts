@@ -1,0 +1,54 @@
+import Database from "better-sqlite3";
+import fs from "fs";
+import path from "path";
+import { candleguardConfig } from "./config.js";
+
+export class CandleguardStore {
+  db: Database.Database;
+  constructor(file = candleguardConfig.databasePath) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    this.db = new Database(file);
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS cg_cycles (
+        id TEXT PRIMARY KEY,
+        symbol TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        reference_close REAL NOT NULL,
+        state TEXT NOT NULL,
+        entry_price REAL,
+        entry_qty REAL,
+        hedge_price REAL,
+        hedge_qty REAL,
+        payload TEXT,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE IF NOT EXISTS cg_signals (
+        id INTEGER PRIMARY KEY,
+        symbol TEXT,
+        direction TEXT,
+        reference_close REAL,
+        body_ratio REAL,
+        status TEXT,
+        reason TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE IF NOT EXISTS cg_events (
+        id INTEGER PRIMARY KEY,
+        cycle_id TEXT,
+        event TEXT,
+        details TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+  }
+  saveCycle(cycle: any) {
+    this.db.prepare(`INSERT INTO cg_cycles (id, symbol, direction, reference_close, state, entry_price, entry_qty, hedge_price, hedge_qty, payload, updated_at)
+      VALUES (@id, @symbol, @direction, @referenceClose, @state, @entryPrice, @entryQty, @hedgePrice, @hedgeQty, @payload, CURRENT_TIMESTAMP)
+      ON CONFLICT(id) DO UPDATE SET state=excluded.state, entry_price=excluded.entry_price, entry_qty=excluded.entry_qty, hedge_price=excluded.hedge_price, hedge_qty=excluded.hedge_qty, payload=excluded.payload, updated_at=CURRENT_TIMESTAMP`)
+      .run({ ...cycle, payload: JSON.stringify(cycle) });
+  }
+  active() { return this.db.prepare(`SELECT * FROM cg_cycles WHERE state NOT IN ('CLOSED') ORDER BY updated_at DESC LIMIT 1`).get(); }
+  signals(limit = 100) { return this.db.prepare(`SELECT * FROM cg_signals ORDER BY id DESC LIMIT ?`).all(limit); }
+  recordSignal(row: any) { this.db.prepare(`INSERT INTO cg_signals (symbol, direction, reference_close, body_ratio, status, reason) VALUES (?, ?, ?, ?, ?, ?)`).run(row.symbol, row.direction, row.referenceClose, row.bodyRatio, row.status, row.reason); }
+  event(cycleId: string, event: string, details: unknown) { this.db.prepare(`INSERT INTO cg_events (cycle_id, event, details) VALUES (?, ?, ?)`).run(cycleId, event, JSON.stringify(details)); }
+}

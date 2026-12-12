@@ -1,0 +1,274 @@
+#!/bin/bash
+# Root-owned CANDLEGUARD installer. No arguments. No deploy-controlled inputs.
+set -euo pipefail
+
+if [[ "${EUID}" -ne 0 ]]; then
+  echo "ERROR: run as root"
+  exit 1
+fi
+if [[ "$#" -ne 0 ]]; then
+  echo "ERROR: this installer accepts no arguments"
+  exit 1
+fi
+
+SELF="$(readlink -f "$0")"
+SELF_OWNER="$(stat -c '%U' "$SELF")"
+SELF_MODE="$(stat -c '%a' "$SELF")"
+if [[ "$SELF_OWNER" != "root" || ( "$SELF_MODE" != "750" && "$SELF_MODE" != "700" ) ]]; then
+  echo "ERROR: installer must be root-owned and mode 0750 or stricter"
+  exit 1
+fi
+
+UNIT_DST="/etc/systemd/system/candleguard.service"
+DROPIN_DIR="/etc/systemd/system/candleguard.service.d"
+NGINX_SNIPPET="/etc/nginx/snippets/candleguard.conf"
+SITE="/etc/nginx/sites-available/shortline"
+ENV_FILE="/opt/candleguard/.env"
+DATA_DIR="/opt/candleguard/data"
+APP_DIR="/opt/candleguard/app"
+SUDOERS="/etc/sudoers.d/candleguard-install"
+BACKUP_DIR="/root/candleguard-install-backup"
+
+UNIT_EXPECTED='[Unit]
+Description=CANDLEGUARD 1M Trading Engine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=deploy
+Group=deploy
+WorkingDirectory=/opt/candleguard/app/backend
+EnvironmentFile=/opt/candleguard/.env
+ExecStart=/usr/bin/node dist/candleguard/main.js
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=60
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+'
+
+NGINX_EXPECTED='location /candleguard/ {
+  proxy_pass http://127.0.0.1:8082;
+  proxy_http_version 1.1;
+  proxy_set_header Host $host;
+  proxy_set_header X-Real-IP $remote_addr;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+}
+'
+
+rollback() {
+  echo "Rolling back installer changes"
+  if [[ -f "$BACKUP_DIR/candleguard.service" ]]; then
+    cp -a "$BACKUP_DIR/candleguard.service" "$UNIT_DST"
+  else
+    rm -f "$UNIT_DST"
+  fi
+  if [[ -f "$BACKUP_DIR/candleguard.conf" ]]; then
+    cp -a "$BACKUP_DIR/candleguard.conf" "$NGINX_SNIPPET"
+  else
+    rm -f "$NGINX_SNIPPET"
+  fi
+  if [[ -f "$BACKUP_DIR/shortline.site" ]]; then
+    cp -a "$BACKUP_DIR/shortline.site" "$SITE"
+  fi
+  systemctl daemon-reload || true
+  echo "Rollback complete. Nginx was not reloaded."
+}
+
+# 1. Validate sudoers before any change.
+[[ -f "$SUDOERS" ]] || { echo "ERROR: missing $SUDOERS"; exit 1; }
+if ! grep -qx 'deploy ALL=(root) NOPASSWD: /usr/local/sbin/install-candleguard' "$SUDOERS"; then
+  echo "ERROR: sudoers rule is not the approved single-command rule"
+  exit 1
+fi
+visudo -cf "$SUDOERS"
+
+# 2. Validate embedded unit and snippet before any change.
+python3 - "$UNIT_EXPECTED" "$NGINX_EXPECTED" << 'PY'
+import sys
+unit, nginx = sys.argv[1], sys.argv[2]
+allowed = {
+    "Unit": {"Description", "After", "Wants"},
+    "Service": {"Type", "User", "Group", "WorkingDirectory", "EnvironmentFile", "ExecStart", "Restart", "RestartSec", "KillSignal", "TimeoutStopSec", "NoNewPrivileges"},
+    "Install": {"WantedBy"},
+}
+required = {
+    "Type": "simple", "User": "deploy", "Group": "deploy",
+    "WorkingDirectory": "/opt/candleguard/app/backend",
+    "EnvironmentFile": "/opt/candleguard/.env",
+    "ExecStart": "/usr/bin/node dist/candleguard/main.js",
+    "Restart": "always", "NoNewPrivileges": "true", "WantedBy": "multi-user.target",
+}
+section = None
+seen = {}
+for raw in unit.splitlines():
+    line = raw.strip()
+    if not line:
+        continue
+    if line.startswith("[") and line.endswith("]"):
+        section = line[1:-1]
+        if section not in allowed:
+            raise SystemExit(f"ERROR: unexpected section {section}")
+        continue
+    if "=" not in line or section is None:
+        raise SystemExit(f"ERROR: invalid unit line {line}")
+    key, value = line.split("=", 1)
+    if key not in allowed[section]:
+        raise SystemExit(f"ERROR: unexpected directive {key}")
+    seen[key] = value
+for key, value in required.items():
+    if seen.get(key) != value:
+        raise SystemExit(f"ERROR: {key} must be {value}")
+if "/opt/shortline" in unit or "root" == seen.get("User"):
+    raise SystemExit("ERROR: unit is not isolated to deploy and CANDLEGUARD paths")
+expected = """location /candleguard/ {
+  proxy_pass http://127.0.0.1:8082;
+  proxy_http_version 1.1;
+  proxy_set_header Host $host;
+  proxy_set_header X-Real-IP $remote_addr;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+}
+"""
+if nginx != expected:
+    raise SystemExit("ERROR: nginx snippet does not match approved content")
+print("embedded config validation ok")
+PY
+
+# 3. Refuse unexpected existing unit, snippet, or drop-ins.
+if [[ -d "$DROPIN_DIR" ]]; then
+  echo "ERROR: unexpected drop-in directory $DROPIN_DIR"
+  exit 1
+fi
+if [[ -f "$UNIT_DST" && "$(cat "$UNIT_DST")" != "$UNIT_EXPECTED" ]]; then
+  echo "ERROR: existing unit is not the approved CANDLEGUARD unit"
+  exit 1
+fi
+if [[ -f "$NGINX_SNIPPET" && "$(cat "$NGINX_SNIPPET")" != "$NGINX_EXPECTED" ]]; then
+  echo "ERROR: existing nginx snippet is not the approved CANDLEGUARD snippet"
+  exit 1
+fi
+
+# 4. Validate the exact Shortline server block and include placement.
+python3 - << 'PY'
+from pathlib import Path
+text = Path("/etc/nginx/sites-available/shortline").read_text()
+blocks = []
+depth = 0
+start = None
+for i, ch in enumerate(text):
+    if text.startswith("server", i) and depth == 0:
+        brace = text.find("{", i)
+        if brace != -1:
+            start = i
+    if ch == "{":
+        if depth == 0 and start is None:
+            start = i
+        depth += 1
+    elif ch == "}":
+        depth -= 1
+        if depth == 0 and start is not None:
+            blocks.append(text[start:i+1])
+            start = None
+servers = [b for b in blocks if b.strip().startswith("server")]
+targets = [b for b in servers if "location / {" in b and "/opt/shortline-new/frontend/dist" in b]
+if len(servers) != 1 or len(targets) != 1:
+    raise SystemExit(f"ERROR: expected one Shortline server block, found servers={len(servers)} targets={len(targets)}")
+includes = text.count("include /etc/nginx/snippets/candleguard.conf;")
+if includes > 1:
+    raise SystemExit("ERROR: multiple CANDLEGUARD includes")
+if includes == 1 and "include /etc/nginx/snippets/candleguard.conf;" not in targets[0]:
+    raise SystemExit("ERROR: include is outside the Shortline server block")
+print("server block validation ok")
+PY
+
+# 5. Match application parsing: live orders are enabled only by the exact value true.
+python3 - << 'PY'
+from pathlib import Path
+path = Path("/opt/candleguard/.env")
+resolved = None
+if path.exists():
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+            value = value[1:-1]
+        if key == "CANDLEGUARD_LIVE_ORDERS" and resolved is None:
+            resolved = value
+if resolved == "true":
+    raise SystemExit("ERROR: environment resolves to live orders enabled")
+print("live orders remain disabled")
+PY
+
+# 6. Apply only after all validation. Back up first.
+mkdir -p "$BACKUP_DIR"
+[[ -f "$UNIT_DST" ]] && cp -a "$UNIT_DST" "$BACKUP_DIR/candleguard.service"
+[[ -f "$NGINX_SNIPPET" ]] && cp -a "$NGINX_SNIPPET" "$BACKUP_DIR/candleguard.conf"
+cp -a "$SITE" "$BACKUP_DIR/shortline.site"
+
+install -d -o root -g root -m 0755 /opt/candleguard /etc/nginx/snippets
+install -d -o deploy -g deploy -m 0750 "$DATA_DIR" "$APP_DIR"
+
+if [[ ! -f "$ENV_FILE" ]]; then
+  cat > "$ENV_FILE" << 'ENVEOF'
+SHYTOON_SUBACCOUNT_DELTA_ID=
+SHYTOON_SUBACCOUNT_DELTA_KEY=
+SHYTOON_SUBACCOUNT_DELTA_SECRET=
+CANDLEGUARD_ENABLED=true
+CANDLEGUARD_LIVE_ORDERS=false
+CANDLEGUARD_TIMEFRAME=1m
+CANDLEGUARD_MAX_ACTIVE_CYCLES=1
+CANDLEGUARD_PORT=8082
+CANDLEGUARD_DATABASE_PATH=/opt/candleguard/data/candleguard.db
+ENVEOF
+  chown deploy:deploy "$ENV_FILE"
+  chmod 600 "$ENV_FILE"
+else
+  echo "Existing env preserved"
+fi
+
+printf '%s' "$UNIT_EXPECTED" > "$UNIT_DST"
+chown root:root "$UNIT_DST"
+chmod 644 "$UNIT_DST"
+printf '%s' "$NGINX_EXPECTED" > "$NGINX_SNIPPET"
+chown root:root "$NGINX_SNIPPET"
+chmod 644 "$NGINX_SNIPPET"
+
+python3 - << 'PY'
+from pathlib import Path
+p = Path("/etc/nginx/sites-available/shortline")
+text = p.read_text()
+include = "  include /etc/nginx/snippets/candleguard.conf;\n\n"
+if text.count("include /etc/nginx/snippets/candleguard.conf;") == 0:
+    needle = "  location / {\n"
+    if text.count(needle) != 1:
+        raise SystemExit("ERROR: expected exactly one SPA location")
+    p.write_text(text.replace(needle, include + needle, 1))
+PY
+
+if ! nginx -t; then
+  rollback
+  exit 1
+fi
+if ! systemd-analyze verify "$UNIT_DST"; then
+  rollback
+  exit 1
+fi
+
+systemctl daemon-reload
+systemctl enable candleguard
+systemctl reload nginx
+
+echo "CANDLEGUARD infrastructure installed"
+echo "Service enabled, not started"
+echo "User=deploy Group=deploy NoNewPrivileges=true"
+echo "Shortline services were not restarted"
