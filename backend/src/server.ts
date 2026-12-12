@@ -228,7 +228,7 @@ app.get("/admin/order-history", requireAuth, (req, res) => {
     summary: summarize(groups),
     page, pageSize, total: groups.length,
     groups: groups.slice(start, start + pageSize),
-    syncedAt: db.db.prepare(`SELECT MAX(synced_at) as syncedAt FROM bot_order_history`).get()?.syncedAt || null,
+    syncedAt: (db.db.prepare(`SELECT MAX(synced_at) as syncedAt FROM bot_order_history`).get() as { syncedAt?: string | null } | undefined)?.syncedAt || null,
   });
 });
 
