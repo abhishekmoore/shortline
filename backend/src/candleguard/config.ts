@@ -1,6 +1,6 @@
 export const candleguardConfig = {
   enabled: process.env.CANDLEGUARD_ENABLED !== "false",
-  liveOrders: process.env.CANDLEGUARD_LIVE_ORDERS === "true",
+  liveOrders: false,
   timeframe: process.env.CANDLEGUARD_TIMEFRAME || "1m",
   maxActiveCycles: 1,
   baseUrl: (process.env.CANDLEGUARD_DELTA_BASE_URL || process.env.DELTA_API_BASE_URL || "https://api.india.delta.exchange").replace(/\/$/, ""),
@@ -20,4 +20,16 @@ export const candleguardConfig = {
 
 export function credentialsPresent(): boolean {
   return Boolean(process.env.SHYTOON_SUBACCOUNT_DELTA_KEY && process.env.SHYTOON_SUBACCOUNT_DELTA_SECRET && process.env.SHYTOON_SUBACCOUNT_DELTA_ID);
+}
+
+export function liveOrdersEnabled(): boolean {
+  return process.env.CANDLEGUARD_LIVE_ORDERS === "true";
+}
+
+export function liveOrdersFailClosed(): { ok: boolean; reason: string } {
+  const value = process.env.CANDLEGUARD_LIVE_ORDERS;
+  if (value === undefined || value === "") return { ok: true, reason: "LIVE_ORDERS_MISSING_TREATED_FALSE" };
+  if (value === "false") return { ok: true, reason: "LIVE_ORDERS_DISABLED" };
+  if (value === "true") return { ok: false, reason: "LIVE_ORDERS_UNEXPECTEDLY_ENABLED" };
+  return { ok: false, reason: "LIVE_ORDERS_MALFORMED" };
 }

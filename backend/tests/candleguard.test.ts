@@ -49,3 +49,46 @@ describe("CANDLEGUARD", () => {
     fs.rmSync(file, { force: true });
   });
 });
+
+import { scanSymbols } from "../src/candleguard/scanner.js";
+import { reconcileRecovery } from "../src/candleguard/recovery.js";
+import { authorize, login } from "../src/candleguard/auth.js";
+import { liveOrdersFailClosed } from "../src/candleguard/config.js";
+
+describe("CANDLEGUARD runtime", () => {
+  it("scans finalized candles once and blocks a second cycle", async () => {
+    const last = new Map<string, number>();
+    const candles = [{ time: 0, open: 10, high: 12, low: 9, close: 11 }, { time: 60, open: 11, high: 11.2, low: 8, close: 8.5 }];
+    const first = await scanSymbols({ symbols: ["SOLUSD"], nowSec: 130, activeCycle: false, lastProcessed: last, getCandles: async () => candles });
+    const second = await scanSymbols({ symbols: ["SOLUSD"], nowSec: 130, activeCycle: false, lastProcessed: last, getCandles: async () => candles });
+    const blocked = await scanSymbols({ symbols: ["AVAXUSD"], nowSec: 130, activeCycle: true, lastProcessed: last, getCandles: async () => candles });
+    expect(first[0].accepted).toBe(true);
+    expect(second[0].reason).toBe("DUPLICATE_CANDLE");
+    expect(blocked[0].reason).toBe("ACTIVE_CYCLE_EXISTS");
+  });
+
+  it("does not treat a database cycle as exchange exposure", () => {
+    expect(reconcileRecovery({ dbCycle: { id: "1", symbol: "SOLUSD" }, positions: [], orders: [] }).entriesAllowed).toBe(false);
+    expect(reconcileRecovery({ dbCycle: null, positions: null, orders: [] }).reason).toBe("EXCHANGE_STATE_UNCERTAIN");
+  });
+
+  it("requires auth and csrf for controls", () => {
+    process.env.CANDLEGUARD_ADMIN_USERNAME = "ops";
+    process.env.CANDLEGUARD_ADMIN_PASSWORD = "secret";
+    const session = login("ops", "secret");
+    expect(session).not.toBeNull();
+    expect(authorize(session?.token, session?.csrf, true)).toBe(true);
+    expect(authorize(session?.token, "wrong", true)).toBe(false);
+    expect(authorize(undefined, undefined, false)).toBe(false);
+  });
+
+  it("fails closed on malformed or enabled live orders", () => {
+    process.env.CANDLEGUARD_LIVE_ORDERS = "false";
+    expect(liveOrdersFailClosed().ok).toBe(true);
+    process.env.CANDLEGUARD_LIVE_ORDERS = "true";
+    expect(liveOrdersFailClosed().reason).toBe("LIVE_ORDERS_UNEXPECTEDLY_ENABLED");
+    process.env.CANDLEGUARD_LIVE_ORDERS = "yes";
+    expect(liveOrdersFailClosed().reason).toBe("LIVE_ORDERS_MALFORMED");
+    delete process.env.CANDLEGUARD_LIVE_ORDERS;
+  });
+});

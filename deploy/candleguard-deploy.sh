@@ -49,6 +49,9 @@ ACTUAL="$(git -C "$SRC" rev-parse HEAD)"
 cd "$SRC/backend"
 npm ci
 npm run build
+cd "$SRC/frontend"
+npm ci
+npm run build
 
 sudo install -d -o deploy -g deploy -m 0750 "$ROOT" "$RELEASES" "$DATA"
 if [[ ! -f "$ENV_FILE" ]]; then
@@ -76,6 +79,7 @@ fi
 
 sudo install -d -o deploy -g deploy "$STAGE"
 sudo cp -a "$SRC/backend" "$STAGE/backend"
+sudo cp -a "$SRC/frontend/dist" "$STAGE/frontend"
 sudo chown -R deploy:deploy "$STAGE"
 RELEASE="$RELEASES/$SHA"
 if [[ ! -d "$RELEASE" ]]; then
@@ -113,7 +117,10 @@ WantedBy=multi-user.target
 UNITEOF
 sudo systemctl daemon-reload
 sudo systemctl enable candleguard
-sudo systemctl restart candleguard
+if ! sudo systemctl restart candleguard; then
+  echo "ERROR: candleguard restart failed. Previous symlink preserved if present."
+  exit 1
+fi
 
 SITE_BACKUP="/root/shortline.nginx.$STAMP"
 sudo cp -a "$SITE" "$SITE_BACKUP"

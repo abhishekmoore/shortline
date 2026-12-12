@@ -1,4 +1,6 @@
-import { candleguardConfig, credentialsPresent } from "./config.js";
+import { candleguardConfig, credentialsPresent, liveOrdersEnabled, liveOrdersFailClosed } from "./config.js";
+import { scanSymbols } from "./scanner.js";
+import { reconcileRecovery } from "./recovery.js";
 import { CandleguardStore } from "./store.js";
 import { lastFinalizedSignal } from "./heikinAshi.js";
 import { Cycle, entryAccepted, hedgeCrossed, hedgeIsVerified, markPriceSide } from "./strategy.js";
@@ -16,8 +18,11 @@ export class CandleguardEngine {
   lastError: string | null = null;
   active: Cycle | null = null;
   startedAt = Date.now();
+  private timer: NodeJS.Timeout | null = null;
+  private lastProcessed = new Map<string, number>();
+  private stopping = false;
 
-  constructor(private store: CandleguardStore, private client?: { getCandles: (s: string) => Promise<any>; getPositions: () => Promise<any>; hedgeCapability: () => Promise<{ verified: boolean; reason: string }>; verifyAccount: () => Promise<{ ok: boolean; reason: string }> }) {}
+  constructor(private store: CandleguardStore, private client?: { getCandles: (s: string) => Promise<any>; getPositions: () => Promise<any>; getOpenOrders?: () => Promise<any>; hedgeCapability: () => Promise<{ verified: boolean; reason: string }>; verifyAccount: () => Promise<{ ok: boolean; reason: string }> }) {}
 
   health() {
     return {
@@ -29,7 +34,7 @@ export class CandleguardEngine {
       hedgeMode: this.hedgeVerified ? "VERIFIED" : "UNVERIFIED",
       account: this.accountVerified ? "VERIFIED" : "UNVERIFIED",
       entriesEnabled: this.entriesEnabled,
-      liveOrders: candleguardConfig.liveOrders,
+      liveOrders: liveOrdersEnabled(),
       uptimeSec: Math.floor((Date.now() - this.startedAt) / 1000),
       lastHeartbeat: this.lastHeartbeat,
       lastCandleTs: this.lastCandleTs,
@@ -69,13 +74,75 @@ export class CandleguardEngine {
   resume() { return this.start(); }
   forceStop() { this.entriesEnabled = false; this.state = "EMERGENCY"; this.reconciliation = "REQUIRED"; return { ok: true, state: this.state, note: "No live close is sent until hedge ownership is verified" }; }
 
+async boot() {
+    const gate = liveOrdersFailClosed();
+    if (!gate.ok) {
+      this.state = "STOPPED";
+      this.entriesEnabled = false;
+      this.lastError = gate.reason;
+      return { ok: false, error: gate.reason };
+    }
+    const started = await this.start();
+    this.startLoop();
+    return started;
+  }
+
+  startLoop() {
+    if (this.timer) return;
+    this.timer = setInterval(() => { void this.tick(); }, 15000);
+    void this.tick();
+  }
+
+  async tick() {
+    this.lastHeartbeat = new Date().toISOString();
+    if (this.stopping) return;
+    if (this.active) {
+      this.marketFresh = false;
+      return;
+    }
+    if (!this.client) return;
+    const results = await scanSymbols({
+      symbols: candleguardConfig.allowedSymbols.filter((s) => !candleguardConfig.excluded.has(s)),
+      nowSec: Math.floor(Date.now() / 1000),
+      activeCycle: Boolean(this.active),
+      lastProcessed: this.lastProcessed,
+      getCandles: (symbol) => this.client!.getCandles(symbol),
+      delayMs: 250,
+    });
+    this.marketFresh = results.some((r) => r.reason !== "MARKET_DATA_FAILED");
+    this.lastCandleTs = new Date().toISOString();
+    const accepted = results.find((r) => r.accepted);
+    if (accepted) this.store.recordSignal({ symbol: accepted.symbol, direction: accepted.direction, referenceClose: accepted.referenceClose, bodyRatio: null, status: this.entriesEnabled ? "ELIGIBLE" : "BLOCKED", reason: this.lastError });
+  }
+
+  async shutdown() {
+    this.stopping = true;
+    this.entriesEnabled = false;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.state = "STOPPED";
+  }
+
   async recover() {
     const row = this.store.active() as any;
-    if (!row) { this.reconciliation = "OK"; return; }
-    this.active = JSON.parse(row.payload);
-    const positions = await this.client?.getPositions();
-    if (!Array.isArray(positions)) { this.reconciliation = "REQUIRED"; this.entriesEnabled = false; return; }
-    this.reconciliation = "OK";
+    let positions: unknown = null;
+    let orders: unknown = null;
+    try {
+      positions = await this.client?.getPositions();
+      orders = await this.client?.getOpenOrders?.();
+    } catch {
+      this.reconciliation = "REQUIRED";
+      this.entriesEnabled = false;
+      this.lastError = "EXCHANGE_RECONCILE_FAILED";
+      return;
+    }
+    const result = reconcileRecovery({ dbCycle: row ? { id: row.id, symbol: row.symbol } : null, positions, orders });
+    this.reconciliation = result.ok ? "OK" : "REQUIRED";
+    if (!result.ok) {
+      this.entriesEnabled = false;
+      this.lastError = result.reason;
+    }
+    if (row) this.active = JSON.parse(row.payload);
   }
 
   evaluateSignal(symbol: string, candles: any[], nowSec: number) {
