@@ -36,3 +36,38 @@ export function lastFinalizedSignal(actual: Ohlc[], nowSec: number, timeframeSec
   const reference = closed[closed.length - 1];
   return { signal, referenceClose: reference.close, referenceTime: reference.time };
 }
+
+export interface HaExpansionResult {
+  direction: "LONG" | "SHORT" | "SKIP";
+  currentBody: number;
+  previousBody: number;
+  expansionRatio: number | null;
+  reason: "BODY_EXPANSION" | "BODY_NOT_EXPANDED" | "INSUFFICIENT_HISTORY" | "NO_DIRECTION";
+}
+
+/** Require a finalized HA body at least minExpansion (10% by default) larger than its predecessor. */
+export function confirmBodyExpansion(
+  current: HaCandle,
+  previous: HaCandle | undefined,
+  minExpansion = 0.10,
+): HaExpansionResult {
+  const currentBody = Math.abs(current.close - current.open);
+  const previousBody = previous ? Math.abs(previous.close - previous.open) : 0;
+  if (current.direction === "SKIP") {
+    return { direction: "SKIP", currentBody, previousBody, expansionRatio: null, reason: "NO_DIRECTION" };
+  }
+  if (!previous) {
+    return { direction: "SKIP", currentBody, previousBody, expansionRatio: null, reason: "INSUFFICIENT_HISTORY" };
+  }
+  if (!Number.isFinite(minExpansion) || minExpansion < 0) throw new Error("MIN_BODY_EXPANSION_INVALID");
+  if (current.finalized === false || previous.finalized === false) {
+    return { direction: "SKIP", currentBody, previousBody, expansionRatio: null, reason: "INSUFFICIENT_HISTORY" };
+  }
+  const expanded = previousBody > 0
+    ? currentBody >= previousBody * (1 + minExpansion)
+    : currentBody > 0;
+  const expansionRatio = previousBody > 0 ? currentBody / previousBody : null;
+  return expanded
+    ? { direction: current.direction, currentBody, previousBody, expansionRatio, reason: "BODY_EXPANSION" }
+    : { direction: "SKIP", currentBody, previousBody, expansionRatio, reason: "BODY_NOT_EXPANDED" };
+}
