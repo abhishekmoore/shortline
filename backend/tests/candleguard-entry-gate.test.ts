@@ -372,7 +372,7 @@ describe("CANDLEGUARD engine entry paths", () => {
       expect(engine.entriesEnabled).toBe(true);
       advance(MAX_SCAN_AGE_MS / 1000 + 1); // no scan completes
       expect(engine.entriesEnabled).toBe(true); // the stored flag is stale ...
-      expect(engine.canEnter().blockers).toEqual(["SCAN_NOT_RECENT"]); // ... but the gate is not
+      expect(engine.canEnter().blockers).toEqual(["MARKET_DATA_NOT_FRESH", "SCAN_NOT_RECENT"]); // both candle age and scan age independently fail closed
       expect((engine.health() as any).entriesEnabled).toBe(false);
       expect(engine.evaluateSignal("SOLUSD", freshCandles(), nowSec())).toMatchObject({ accepted: false, reason: "ENTRIES_BLOCKED" });
     });
