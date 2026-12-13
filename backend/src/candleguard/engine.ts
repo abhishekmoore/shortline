@@ -85,6 +85,7 @@ export class CandleguardEngine {
       marketFresh: this.marketFresh,
       marketDataState: this.marketDataState,
       lastPollAt: this.lastPollAt,
+      latestCandleAt: this.lastCandleTs,
       nowMs: Date.now(),
       liveOrders: candleguardConfig.liveOrders,
     });
@@ -202,8 +203,13 @@ persist: (row) => this.store.persistSignal(row),
       this.fetchCount = scanned.retrieved;
       this.failureCount = scanned.failed;
       this.marketDataState = freshness({ retrieved: scanned.retrieved, failed: scanned.failed, noNew: scanned.noNew, latestFinalized: scanned.latestFinalized, nowSec });
-      this.marketFresh = this.marketDataState === "FRESH";
       if (scanned.latestFinalized) this.lastCandleTs = new Date(scanned.latestFinalized * 1000).toISOString();
+      const candleAgeMs = this.lastCandleTs ? Date.now() - Date.parse(this.lastCandleTs) : Infinity;
+      this.marketFresh =
+        (this.marketDataState === "FRESH" || this.marketDataState === "NO_NEW_CANDLE") &&
+        Number.isFinite(candleAgeMs) &&
+        candleAgeMs >= 0 &&
+        candleAgeMs <= 120_000;
       this.lastScanFailures = scanned.results
         .filter((r) => r.retrieved === false)
         .slice(0, 5)
