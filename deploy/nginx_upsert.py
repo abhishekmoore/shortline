@@ -1,11 +1,15 @@
 from pathlib import Path
 import sys
 
-CG_PROXY = "proxy_pass http://127.0.0.1:8082/candleguard/;"
+# Both forms are correct. Production uses the shorter proxy_pass; do not rewrite it.
+CG_PROXIES = (
+    "proxy_pass http://127.0.0.1:8082;",
+    "proxy_pass http://127.0.0.1:8082/candleguard/;",
+)
 CG_ALIAS = "alias /var/www/candleguard-ui/;"
 
-BLOCK = """  location /candleguard/ {
-    proxy_pass http://127.0.0.1:8082/candleguard/;
+BLOCK = """  location ^~ /candleguard/ {
+    proxy_pass http://127.0.0.1:8082;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
@@ -13,7 +17,7 @@ BLOCK = """  location /candleguard/ {
     proxy_set_header X-Forwarded-Proto $scheme;
   }
 
-  location /candleguard-ui/ {
+  location ^~ /candleguard-ui/ {
     alias /var/www/candleguard-ui/;
     index index.html;
     try_files $uri $uri/ /candleguard-ui/index.html;
@@ -137,7 +141,8 @@ def is_https_block(block: str) -> bool:
 
 
 def location_block(block: str, name: str):
-    needle = f"location {name}"
+    """Find location [modifier] <name>, including location ^~ /candleguard/."""
+    needle = name
     j = 0
     while True:
         k = block.find(needle, j)
@@ -146,11 +151,22 @@ def location_block(block: str, name: str):
         if is_inside_comment_or_string(block, k):
             j = k + len(needle)
             continue
+        # Walk back to the location directive on this line.
+        line_start = block.rfind("\n", 0, k) + 1
+        prefix = block[line_start:k].strip()
+        if not prefix.startswith("location"):
+            j = k + len(needle)
+            continue
+        # Reject a longer path that merely contains this name (e.g. /candleguard-extra/).
+        after = block[k + len(needle):k + len(needle) + 1]
+        if after and after not in " \t{\n":
+            j = k + len(needle)
+            continue
         brace = block.find("{", k)
         if brace < 0 or is_inside_comment_or_string(block, brace):
             raise SystemExit(f"unparseable {name}")
         end = find_matching_brace(block, brace)
-        return block[k:end]
+        return block[line_start:end]
     return None
 
 
@@ -159,23 +175,34 @@ def routes_correct(https: str) -> bool:
     ui = location_block(https, "/candleguard-ui/")
     if not cg or not ui:
         return False
-    return CG_PROXY in cg and CG_ALIAS in ui
+    proxy_ok = any(p in cg for p in CG_PROXIES)
+    return proxy_ok and CG_ALIAS in ui
 
 
 def strip_locations_in(src: str, name: str) -> str:
+    """Remove every location of this path, including location ^~ forms, so we never duplicate."""
     out = []
     i = 0
-    needle = f"location {name}"
     while True:
-        j = src.find(needle, i)
+        j = src.find(name, i)
         if j < 0:
             out.append(src[i:])
             break
         if is_inside_comment_or_string(src, j):
-            out.append(src[i:j + len(needle)])
-            i = j + len(needle)
+            out.append(src[i:j + len(name)])
+            i = j + len(name)
             continue
         line_start = src.rfind("\n", 0, j) + 1
+        prefix = src[line_start:j].strip()
+        if not prefix.startswith("location"):
+            out.append(src[i:j + len(name)])
+            i = j + len(name)
+            continue
+        after = src[j + len(name):j + len(name) + 1]
+        if after and after not in " \t{\n":
+            out.append(src[i:j + len(name)])
+            i = j + len(name)
+            continue
         brace = src.find("{", j)
         if brace < 0 or is_inside_comment_or_string(src, brace):
             raise SystemExit(f"unparseable {name}")
