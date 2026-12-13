@@ -162,7 +162,65 @@ else
   sudo nginx -t || rollback "nginx -t failed"
   sudo systemctl reload nginx || rollback "nginx reload failed"
 fi
-curl -fsS http://127.0.0.1/candleguard/health >/dev/null || rollback "proxy health failed"
+# Proxy check must hit the HTTPS virtual host. Port 80 only redirects, so a 301 is a failure.
+PROXY_HOST="$(python3 - "$SITE" << 'PY'
+import sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text()
+# Prefer the server_name of the HTTPS (443 ssl) server. Ignore the HTTP redirect server.
+blocks = []
+i = 0
+while True:
+    j = text.find("server", i)
+    if j < 0:
+        break
+    brace = text.find("{", j)
+    if brace < 0:
+        break
+    depth = 0
+    k = brace
+    while k < len(text):
+        if text[k] == "{":
+            depth += 1
+        elif text[k] == "}":
+            depth -= 1
+            if depth == 0:
+                k += 1
+                break
+        k += 1
+    block = text[j:k]
+    if "443" in block and "ssl" in block.lower():
+        blocks.append(block)
+    i = k
+if len(blocks) != 1:
+    raise SystemExit("expected exactly one HTTPS server for proxy health host")
+import re
+m = re.search(r"server_name\s+([^;]+);", blocks[0])
+name = (m.group(1).split()[0] if m else "127.0.0.1").strip()
+if name in {"_", "default_server"} or not name:
+    name = "127.0.0.1"
+print(name)
+PY
+)" || rollback "could not resolve HTTPS server_name"
+PROXY_BODY="$(mktemp)"
+PROXY_CODE="$(curl -kfsS --max-redirs 0 --max-time 15 -o "$PROXY_BODY" -w '%{http_code}' -H "Host: ${PROXY_HOST}" "https://127.0.0.1/candleguard/health")" || rollback "proxy health request failed (connection, TLS, or HTTP error)"
+[[ "$PROXY_CODE" == "200" ]] || rollback "proxy health HTTP ${PROXY_CODE} (301/4xx/5xx are failures)"
+python3 - "$PROXY_BODY" << 'PY' || rollback "proxy health response is not valid CANDLEGUARD health JSON"
+import json, sys
+path = sys.argv[1]
+try:
+    data = json.load(open(path))
+except Exception:
+    raise SystemExit(1)
+if not isinstance(data, dict):
+    raise SystemExit(1)
+# Must be the CANDLEGUARD health object, not an SPA HTML page or an empty 200.
+if data.get("process") != "UP":
+    raise SystemExit(1)
+if "engine" not in data:
+    raise SystemExit(1)
+PY
+rm -f "$PROXY_BODY"
 
 echo "=== POSTFLIGHT ==="
 echo "candleguard: $(systemctl is-active candleguard || true)"
