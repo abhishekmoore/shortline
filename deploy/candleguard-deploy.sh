@@ -19,7 +19,6 @@ UI="/var/www/candleguard-ui"
 UI_BACKUP="/var/www/candleguard-ui.previous-$STAMP"
 UI_STAGE="/var/www/candleguard-ui.stage-$STAMP"
 PREVIOUS=""
-NGINX_CHANGED=0
 UNIT="/etc/systemd/system/candleguard.service"
 UNIT_BACKUP="/root/candleguard.service.$STAMP"
 UNIT_BACKED=0
@@ -41,11 +40,6 @@ rollback() {
     sudo rm -rf "$UI" || true
     sudo mv "$UI_BACKUP" "$UI" || true
     echo "Restored previous frontend: $UI"
-  fi
-  if [[ "$NGINX_CHANGED" == "1" && -f "$SITE_BACKUP" ]]; then
-    sudo cp -a "$SITE_BACKUP" "$SITE" || true
-    sudo nginx -t && sudo systemctl reload nginx || true
-    echo "Restored Nginx configuration."
   fi
   if [[ "$UNIT_BACKED" == "1" && -f "$UNIT_BACKUP" ]]; then
     sudo cp -a "$UNIT_BACKUP" "$UNIT" || true
@@ -127,6 +121,9 @@ User=deploy
 Group=deploy
 WorkingDirectory=/opt/candleguard/app/backend
 EnvironmentFile=/opt/candleguard/.env
+# This release is a disabled deployment only. Do not start the scanner or permit live orders.
+Environment=CANDLEGUARD_ENABLED=false
+Environment=CANDLEGUARD_LIVE_ORDERS=false
 ExecStart=/usr/bin/node dist/candleguard/main.js
 Restart=always
 RestartSec=5
@@ -153,15 +150,9 @@ if [[ "$ready" != "1" ]]; then
   rollback "port 8082 or local health not ready within 30s"
 fi
 
-if sudo python3 "$SRC/deploy/nginx_upsert.py" --check "$SITE"; then
-  echo "Nginx CANDLEGUARD routes already correct. Skipping updater and reload."
-else
-  sudo cp -a "$SITE" "$SITE_BACKUP"
-  NGINX_CHANGED=1
-  sudo python3 "$SRC/deploy/nginx_upsert.py" "$SITE" || rollback "nginx update failed"
-  sudo nginx -t || rollback "nginx -t failed"
-  sudo systemctl reload nginx || rollback "nginx reload failed"
-fi
+# Never mutate or reload the shared Shortline Nginx configuration from this deploy.
+# CANDLEGUARD's routes must already exist and be correct; otherwise stop before publication.
+sudo python3 "$SRC/deploy/nginx_upsert.py" --check "$SITE" || rollback "CANDLEGUARD Nginx routes missing or incorrect; refusing to modify shared Shortline Nginx"
 # Proxy check must hit the HTTPS virtual host. Port 80 only redirects, so a 301 is a failure.
 PROXY_HOST="$(python3 - "$SITE" << 'PY'
 import sys
@@ -226,4 +217,4 @@ echo "=== POSTFLIGHT ==="
 echo "candleguard: $(systemctl is-active candleguard || true)"
 echo "shortline-new: $(systemctl is-active shortline-new 2>/dev/null || true)"
 echo "legacy shortline: $(systemctl is-active shortline 2>/dev/null || true)"
-echo "ISOLATED CANDLEGUARD DEPLOY FINISHED"
+echo "ISOLATED CANDLEGUARD DISABLED DEPLOY FINISHED (entries disabled; live orders forced false)"
