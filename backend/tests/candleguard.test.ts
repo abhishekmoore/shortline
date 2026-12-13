@@ -76,7 +76,8 @@ describe("CANDLEGUARD startup safeguards", () => {
     fs.rmSync(file, { force: true });
   });
 });
-import { scanOnce, freshness } from "../src/candleguard/scanner.js";
+import { scanOnce, freshness, rawOrderValid } from "../src/candleguard/scanner.js";
+import { CandleguardClient } from "../src/candleguard/client.js";
 
 describe("CANDLEGUARD scanner", () => {
   it("processes missed candles in order and keeps one accepted signal", async () => {
@@ -186,22 +187,63 @@ describe("CANDLEGUARD sequence gaps", () => {
   });
 });
 describe("CANDLEGUARD raw response order", () => {
-  it("rejects an out-of-order response that sorting would make valid", async () => {
+  it("accepts either monotonic direction and rejects mixed order", () => {
+    const ascending = [{ time: 0 }, { time: 60 }, { time: 120 }];
+    expect(rawOrderValid(ascending)).toBe(true);
+    expect(rawOrderValid([...ascending].reverse())).toBe(true);
+    expect(rawOrderValid([{ time: 0 }, { time: 120 }, { time: 60 }])).toBe(false);
+    expect(rawOrderValid([{ time: 0 }, { time: 60 }, { time: 60 }])).toBe(false);
+    expect(rawOrderValid([{ time: 0 }, { time: "bad" }])).toBe(false);
+  });
+
+  it("normalizes descending candles before processing", async () => {
     const last = new Map<string, number>();
     const ordered = [{ time: 0, open: 1, high: 2, low: 0.5, close: 1 }, { time: 60, open: 1, high: 2, low: 0.5, close: 1.1 }];
-    const mixed = [ordered[1], ordered[0], { ...ordered[0], time: 120 }];
+    const reversed = [...ordered].reverse();
     const result = await scanOnce({
-      symbols: ["SOLUSD", "AVAXUSD"],
+      symbols: ["SOLUSD"],
       nowSec: 180,
       lastProcessed: last,
       maxActiveCycles: 1,
       activeCount: 0,
-      getCandles: async (symbol) => symbol === "SOLUSD" ? mixed : ordered,
+      getCandles: async () => reversed,
       persist: () => ({ inserted: true, processed: true }),
     });
-    expect(result.results.find((r) => r.symbol === "SOLUSD")?.reason).toBe("CANDLE_ORDER_INVALID");
-    expect(result.results.find((r) => r.symbol === "AVAXUSD")?.reason).toBe("FIRST_START_BASELINE");
-    expect(last.has("SOLUSD")).toBe(false);
+    expect(result.results.find((r) => r.symbol === "SOLUSD")?.reason).toBe("FIRST_START_BASELINE");
+    expect(last.get("SOLUSD")).toBe(60);
+  });
+});
+
+describe("CANDLEGUARD Delta candle request", () => {
+  it("sends required start/end Unix-second parameters", async () => {
+    const originalFetch = globalThis.fetch;
+    let requestedUrl = "";
+    globalThis.fetch = (async (input: any) => {
+      requestedUrl = String(input);
+      return {
+        ok: true,
+        json: async () => ({ success: true, result: [] }),
+      } as Response;
+    }) as typeof fetch;
+    try {
+      const before = Math.floor(Date.now() / 1000);
+      const client = new CandleguardClient("test-key", "test-secret", "https://delta.test");
+      await client.getCandles("SOLUSD", "1m");
+      const after = Math.floor(Date.now() / 1000);
+      const url = new URL(requestedUrl);
+      const start = Number(url.searchParams.get("start"));
+      const end = Number(url.searchParams.get("end"));
+      expect(url.pathname).toBe("/v2/history/candles");
+      expect(url.searchParams.get("symbol")).toBe("SOLUSD");
+      expect(url.searchParams.get("resolution")).toBe("1m");
+      expect(Number.isInteger(start)).toBe(true);
+      expect(Number.isInteger(end)).toBe(true);
+      expect(end).toBeGreaterThanOrEqual(before);
+      expect(end).toBeLessThanOrEqual(after);
+      expect(end - start).toBe(2000 * 60);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });
 import { normalizeCandles, candleValid } from "../src/candleguard/candles.js";

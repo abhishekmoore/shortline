@@ -14,11 +14,22 @@ export function hasContinuity(last: number, pending: { time: number }[]) {
 }
 
 export function rawOrderValid(candles: any[]) {
-  let previous = -Infinity;
+  if (!Array.isArray(candles)) return false;
+  let previous = Number.NaN;
+  let direction = 0;
   const seen = new Set<number>();
   for (const candle of candles) {
     const time = Number(candle?.time);
-    if (!Number.isFinite(time) || seen.has(time) || time <= previous) return false;
+    if (!Number.isFinite(time) || seen.has(time)) return false;
+    if (Number.isFinite(previous)) {
+      const delta = time - previous;
+      if (delta === 0) return false;
+      const currentDirection = delta > 0 ? 1 : -1;
+      // Accept consistently ascending or descending responses, but reject
+      // mixed order rather than silently repairing a malformed sequence.
+      if (direction !== 0 && currentDirection !== direction) return false;
+      direction = currentDirection;
+    }
     seen.add(time);
     previous = time;
   }

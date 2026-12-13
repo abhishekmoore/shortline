@@ -28,9 +28,11 @@ export class CandleguardClient {
   getProfile() { return this.request("GET", "/v2/profile"); }
   getProducts() { return this.request("GET", "/v2/products"); }
   async getCandles(symbol: string, resolution = "1m", nowSec = Math.floor(Date.now() / 1000)) {
-    const end = String(nowSec);
-    const start = String(nowSec - 60 * 200);
-    const qs = new URLSearchParams({ symbol, resolution, start, end }).toString();
+    // Delta allows at most 2,000 candles per historical-candles response.
+    // The endpoint requires start/end as Unix timestamps in seconds.
+    const end = nowSec;
+    const start = end - 2000 * 60;
+    const qs = new URLSearchParams({ symbol, resolution, start: String(start), end: String(end) }).toString();
     const url = `${this.baseUrl}/v2/history/candles?${qs}`;
     const res = await fetch(url, { headers: { "User-Agent": "candleguard/0.1.0" } });
     const json = await res.json().catch(() => ({}));
