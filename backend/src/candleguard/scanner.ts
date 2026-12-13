@@ -102,7 +102,7 @@ export async function scanOnce(input: {
       for (const candle of pending) {
         const signal = ha.find((item) => item.time === candle.time);
         if (!signal) continue;
-        const reason = signal.direction === "SKIP" ? "SKIP" : accepted >= input.maxActiveCycles ? "ACTIVE_CYCLE_EXISTS" : "SIGNAL";
+        const reason = signal.direction === "SKIP" ? "SKIP" : accepted >= input.maxActiveCycles ? "SCAN_CAPACITY_RESERVED" : "SIGNAL";
         const row = { symbol, direction: signal.direction, referenceClose: candle.close, bodyRatio: signal.bodyRatio, status: reason === "SIGNAL" ? "SIGNAL" : "REJECTED", reason, candleTime: candle.time };
         const saved = input.persist(row);
         if (!saved.processed) continue;

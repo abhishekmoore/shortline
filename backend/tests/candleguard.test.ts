@@ -91,7 +91,8 @@ describe("CANDLEGUARD scanner", () => {
     const first = await scanOnce({ symbols: ["SOLUSD", "AVAXUSD"], nowSec: 200, lastProcessed: last, maxActiveCycles: 1, activeCount: 0, getCandles: async () => candles, persist: (row) => { persisted.push(`${row.symbol}:${row.candleTime}`); return { inserted: true, processed: true }; } });
     expect(first.results.filter((r) => r.symbol === "SOLUSD" && r.evaluated).map((r) => r.candleTime)).toEqual([60, 120]);
     expect(first.results.filter((r) => r.accepted).length).toBeLessThanOrEqual(1);
-    expect(first.results.some((r) => r.reason === "ACTIVE_CYCLE_EXISTS" || r.reason === "SKIP")).toBe(true);
+    expect(first.results.some((r) => r.reason === "SCAN_CAPACITY_RESERVED" || r.reason === "SKIP")).toBe(true);
+    expect(first.results.some((r) => r.reason === "ACTIVE_CYCLE_EXISTS")).toBe(false);
     expect(persisted[0]).toBe("SOLUSD:60");
     const forming = await scanOnce({ symbols: ["SOLUSD"], nowSec: 100, lastProcessed: new Map(), maxActiveCycles: 1, activeCount: 0, getCandles: async () => candles, persist: () => ({ inserted: true, processed: true }) });
     expect(forming.results.some((r) => r.candleTime === 120)).toBe(false);
