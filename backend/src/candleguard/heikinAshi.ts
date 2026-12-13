@@ -63,8 +63,13 @@ export function confirmBodyExpansion(
   if (current.finalized === false || previous.finalized === false) {
     return { direction: "SKIP", currentBody, previousBody, expansionRatio: null, reason: "INSUFFICIENT_HISTORY" };
   }
+  // Floating-point subtraction can put an exact 10% boundary infinitesimally below
+  // the threshold (for example 12.2 - 10). Use a scale-aware epsilon so the
+  // configured boundary is inclusive without admitting meaningfully smaller bodies.
+  const requiredBody = previousBody * (1 + minExpansion);
+  const tolerance = Math.max(1, Math.abs(requiredBody), Math.abs(currentBody)) * 1e-12;
   const expanded = previousBody > 0
-    ? currentBody >= previousBody * (1 + minExpansion)
+    ? currentBody + tolerance >= requiredBody
     : currentBody > 0;
   const expansionRatio = previousBody > 0 ? currentBody / previousBody : null;
   return expanded
