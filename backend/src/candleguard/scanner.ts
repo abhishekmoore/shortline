@@ -1,4 +1,4 @@
-import { confirmBodyExpansion, heikinAshi } from "./heikinAshi.js";
+import { heikinAshi } from "./heikinAshi.js";
 import { normalizeCandles } from "./candles.js";
 
 export function hasContinuity(last: number, pending: { time: number }[]) {
@@ -25,8 +25,6 @@ export function rawOrderValid(candles: any[]) {
       const delta = time - previous;
       if (delta === 0) return false;
       const currentDirection = delta > 0 ? 1 : -1;
-      // Accept consistently ascending or descending responses, but reject
-      // mixed order rather than silently repairing a malformed sequence.
       if (direction !== 0 && currentDirection !== direction) return false;
       direction = currentDirection;
     }
@@ -103,11 +101,12 @@ export async function scanOnce(input: {
         const signalIndex = ha.findIndex((item) => item.time === candle.time);
         if (signalIndex < 0) continue;
         const signal = ha[signalIndex];
-        const confirmation = confirmBodyExpansion(signal, ha[signalIndex - 1], 0.10);
-        const reason = confirmation.direction === "SKIP"
-          ? confirmation.reason
+        // Every finalized directional HA candle is eligible. No body-expansion threshold.
+        const direction = signal.direction;
+        const reason = direction === "SKIP"
+          ? "NO_DIRECTION"
           : accepted >= input.maxActiveCycles ? "SCAN_CAPACITY_RESERVED" : "SIGNAL";
-        const row = { symbol, direction: confirmation.direction, referenceClose: candle.close, bodyRatio: signal.bodyRatio, currentBody: confirmation.currentBody, previousBody: confirmation.previousBody, bodyExpansionRatio: confirmation.expansionRatio, status: reason === "SIGNAL" ? "SIGNAL" : "REJECTED", reason, candleTime: candle.time };
+        const row = { symbol, direction, referenceClose: candle.close, bodyRatio: signal.bodyRatio, status: reason === "SIGNAL" ? "SIGNAL" : "REJECTED", reason, candleTime: candle.time };
         const saved = input.persist(row);
         if (!saved.processed) continue;
         input.lastProcessed.set(symbol, candle.time);
