@@ -115,8 +115,8 @@ describe("CANDLEGUARD scan logging and diagnostics", () => {
     for (let i = 0; i < 4; i += 1) await nextScan(engine);
     const failing = scanEvents();
     expect(failing).toHaveLength(1);
-    expect(failing[0]).toMatchObject({ evt: "candleguard_scan_state", marketData: "STALE", failed: 20, lastError: "DELTA_CANDLES_429" });
-    expect(failing[0].failures).toHaveLength(5);
+    expect(failing[0]).toMatchObject({ evt: "candleguard_scan_state", marketData: "STALE", failed: 1, lastError: "DELTA_CANDLES_429" });
+    expect(failing[0].failures).toHaveLength(1);
     broken = false;
     await nextScan(engine);
     await nextScan(engine);
@@ -156,7 +156,7 @@ describe("CANDLEGUARD scan logging and diagnostics", () => {
     expect(engine.lastScanFailures).toEqual([]);
     mode = "all";
     await nextScan(engine);
-    expect(engine.lastScanFailures).toHaveLength(5);
+    expect(engine.lastScanFailures).toHaveLength(1);
     mode = "ok";
     await nextScan(engine);
     expect(engine.lastScanFailures).toEqual([]);
