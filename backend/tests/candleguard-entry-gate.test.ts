@@ -313,14 +313,15 @@ describe("CANDLEGUARD engine entry paths", () => {
     });
 
     it("partial candle-fetch failures block entries, are reported exactly, and clear on the next clean scan", async () => {
-      const failing = new Set(["SOLUSD", "AVAXUSD", "SUIUSD"]);
+      // CANDLEGUARD is hard-locked to SOLUSD; a failed only-symbol fetch is STALE, not PARTIAL.
+      const failing = new Set(["SOLUSD"]);
       const { engine } = await runningEngine({
         getCandles: async (symbol: string) => { if (failing.has(symbol)) throw new Error(`DELTA_CANDLES_503`); return freshCandles(); },
       });
-      expect(engine.marketDataState).toBe("PARTIAL");
+      expect(engine.marketDataState).toBe("STALE");
       expect(engine.entriesEnabled).toBe(false);
-      expect(engine.failureCount).toBe(3);
-      expect(engine.lastScanFailures.map((f) => f.symbol).sort()).toEqual(["AVAXUSD", "SOLUSD", "SUIUSD"]);
+      expect(engine.failureCount).toBe(1);
+      expect(engine.lastScanFailures.map((f) => f.symbol)).toEqual(["SOLUSD"]);
       expect(engine.lastScanFailures.every((f) => f.reason === "MARKET_DATA_FAILED" && f.error === "DELTA_CANDLES_503")).toBe(true);
       failing.clear();
       await nextScan(engine);
@@ -338,8 +339,8 @@ describe("CANDLEGUARD engine entry paths", () => {
       await nextScan(engine);
       expect(engine.marketDataState).toBe("STALE");
       expect(engine.entriesEnabled).toBe(false);
-      expect(engine.failureCount).toBeGreaterThan(5);
-      expect(engine.lastScanFailures).toHaveLength(5); // capped list; failureCount carries the total
+      expect(engine.failureCount).toBe(1);
+      expect(engine.lastScanFailures).toHaveLength(1); // one-symbol strategy: the full failure set is one item
       expect(engine.lastError).toBe("DELTA_CANDLES_503");
       broken = false;
       await nextScan(engine);

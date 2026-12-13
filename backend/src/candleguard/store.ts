@@ -43,6 +43,20 @@ export class CandleguardStore {
         details TEXT,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
       );
+      CREATE TABLE IF NOT EXISTS cg_recovery_ledger (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        outstanding_loss_usd REAL NOT NULL DEFAULT 0,
+        cumulative_realized_pnl_usd REAL NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      INSERT OR IGNORE INTO cg_recovery_ledger (id, outstanding_loss_usd, cumulative_realized_pnl_usd) VALUES (1, 0, 0);
+      CREATE TABLE IF NOT EXISTS cg_trade_fills (
+        exchange_fill_id TEXT PRIMARY KEY,
+        cycle_id TEXT NOT NULL,
+        realized_pnl_usd REAL NOT NULL,
+        fee_usd REAL NOT NULL DEFAULT 0,
+        occurred_at TEXT NOT NULL
+      );
     `);
     const cols = this.db.prepare(`PRAGMA table_info(cg_signals)`).all() as { name: string }[];
     if (!cols.some((c) => c.name === "candle_time")) this.db.exec(`ALTER TABLE cg_signals ADD COLUMN candle_time INTEGER`);
@@ -82,6 +96,34 @@ export class CandleguardStore {
   }
   markProcessed(symbol: string, candleTime: number) {
     this.db.prepare(`INSERT INTO cg_processed (symbol, candle_time) VALUES (?, ?) ON CONFLICT(symbol) DO UPDATE SET candle_time=excluded.candle_time`).run(symbol, candleTime);
+  }
+
+  recoveryLedger() {
+    return this.db.prepare(`SELECT outstanding_loss_usd AS outstandingLossUsd, cumulative_realized_pnl_usd AS cumulativeRealizedPnlUsd, updated_at AS updatedAt FROM cg_recovery_ledger WHERE id=1`).get() as { outstandingLossUsd: number; cumulativeRealizedPnlUsd: number; updatedAt: string };
+  }
+
+  /** Idempotent fill accounting: duplicate exchange fill IDs can never double-count P&L. */
+  recordRealizedFill(fill: { exchangeFillId: string; cycleId: string; realizedPnlUsd: number; feeUsd?: number; occurredAt: string }) {
+    if (!fill.exchangeFillId || !fill.cycleId || !Number.isFinite(fill.realizedPnlUsd) || !Number.isFinite(fill.feeUsd ?? 0)) throw new Error("REALIZED_FILL_INVALID");
+    const tx = this.db.transaction(() => {
+      const inserted = this.db.prepare(`INSERT OR IGNORE INTO cg_trade_fills (exchange_fill_id, cycle_id, realized_pnl_usd, fee_usd, occurred_at) VALUES (?, ?, ?, ?, ?)`)
+        .run(fill.exchangeFillId, fill.cycleId, fill.realizedPnlUsd, fill.feeUsd ?? 0, fill.occurredAt);
+      if (!inserted.changes) return { inserted: false, ledger: this.recoveryLedger() };
+      const net = fill.realizedPnlUsd - (fill.feeUsd ?? 0);
+      // Bind net P&L as a value. "net" is a local variable, not a SQLite column.
+      // A negative net result increases the outstanding recovery balance.
+      this.db.prepare(`UPDATE cg_recovery_ledger
+        SET outstanding_loss_usd=MAX(0, outstanding_loss_usd-?),
+            cumulative_realized_pnl_usd=cumulative_realized_pnl_usd+?,
+            updated_at=CURRENT_TIMESTAMP
+        WHERE id=1`).run(net, net);
+      return { inserted: true, ledger: this.recoveryLedger() };
+    });
+    return tx();
+  }
+
+  tradeFills(limit = 100) {
+    return this.db.prepare(`SELECT * FROM cg_trade_fills ORDER BY occurred_at DESC LIMIT ?`).all(limit);
   }
 }
 

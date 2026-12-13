@@ -1,4 +1,4 @@
-import { heikinAshi } from "./heikinAshi.js";
+import { confirmBodyExpansion, heikinAshi } from "./heikinAshi.js";
 import { normalizeCandles } from "./candles.js";
 
 export function hasContinuity(last: number, pending: { time: number }[]) {
@@ -100,10 +100,14 @@ export async function scanOnce(input: {
       }
       const ha = heikinAshi(closed);
       for (const candle of pending) {
-        const signal = ha.find((item) => item.time === candle.time);
-        if (!signal) continue;
-        const reason = signal.direction === "SKIP" ? "SKIP" : accepted >= input.maxActiveCycles ? "SCAN_CAPACITY_RESERVED" : "SIGNAL";
-        const row = { symbol, direction: signal.direction, referenceClose: candle.close, bodyRatio: signal.bodyRatio, status: reason === "SIGNAL" ? "SIGNAL" : "REJECTED", reason, candleTime: candle.time };
+        const signalIndex = ha.findIndex((item) => item.time === candle.time);
+        if (signalIndex < 0) continue;
+        const signal = ha[signalIndex];
+        const confirmation = confirmBodyExpansion(signal, ha[signalIndex - 1], 0.10);
+        const reason = confirmation.direction === "SKIP"
+          ? confirmation.reason
+          : accepted >= input.maxActiveCycles ? "SCAN_CAPACITY_RESERVED" : "SIGNAL";
+        const row = { symbol, direction: confirmation.direction, referenceClose: candle.close, bodyRatio: signal.bodyRatio, currentBody: confirmation.currentBody, previousBody: confirmation.previousBody, bodyExpansionRatio: confirmation.expansionRatio, status: reason === "SIGNAL" ? "SIGNAL" : "REJECTED", reason, candleTime: candle.time };
         const saved = input.persist(row);
         if (!saved.processed) continue;
         input.lastProcessed.set(symbol, candle.time);
