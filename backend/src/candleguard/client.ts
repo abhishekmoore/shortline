@@ -74,7 +74,7 @@ export class CandleguardClient {
   getOrderHistory() { return this.request("GET", "/v2/orders/history", undefined, { product_symbol: "SOLUSD" }); }
   getFills(pageSize = 100, after?: string) {
     if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) throw new Error("FILL_PAGE_SIZE_INVALID");
-    return this.request("GET", "/v2/fills", undefined, { product_ids: "SOLUSD", page_size: String(pageSize), ...(after ? { after } : {}) });
+    return this.request("GET", "/v2/fills", undefined, { page_size: String(pageSize), ...(after ? { after } : {}) });
   }
   getPositions() { return this.request("GET", "/v2/positions/margined"); }
   getRealtimePosition(productId: number) {
