@@ -61,6 +61,7 @@ export class CandleguardEngine {
       lastCandleTs: this.lastCandleTs,
       lastError: this.lastError,
       activeCycle: this.active,
+      recovery: this.store.recoveryLedger(),
       scanner: this.scannerRunning ? "RUNNING" : "STOPPED",
       lastPollAt: this.lastPollAt,
       symbolsScanned: this.symbolsScanned,
