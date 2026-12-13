@@ -270,7 +270,10 @@ describe("CANDLEGUARD recovery exposure", () => {
     store.cycles = () => { throw new Error("db down"); };
     const failed = await fetch(`http://127.0.0.1:${port}/candleguard/cycles`);
     expect(failed.status).toBe(500);
-    expect((await failed.json()).cycles).toEqual([]);
+    const failedBody = await failed.json();
+    // A failure must not be shaped like "zero rows": no cycles/count keys, only a safe error code.
+    expect(failedBody).toEqual({ ok: false, error: "DATABASE_ERROR" });
+    expect(failedBody.cycles).toBeUndefined();
     server.close();
     fs.rmSync(file, { force: true });
   });

@@ -4,6 +4,8 @@ import { lastFinalizedSignal } from "./heikinAshi.js";
 import { scanOnce, freshness } from "./scanner.js";
 import { Cycle, entryAccepted, hedgeCrossed, hedgeIsVerified, markPriceSide } from "./strategy.js";
 import { getBuildInfo } from "./build.js";
+import { entryPermission, EntryDecision } from "./entryGate.js";
+import { safeMessage } from "./safeError.js";
 
 export class CandleguardEngine {
   state = "STOPPED";
@@ -28,7 +30,10 @@ export class CandleguardEngine {
   signalsRejected = 0;
   lastPollAt: string | null = null;
   lastScanFailures: { symbol: string; reason: string; error?: string }[] = [];
-  private lastScanLogKey = "";
+  private reconciliationError: string | null = null;
+  private lastLogKey = "";
+  private lastLogDegraded = false;
+  private lastScanErrorLogged: string | null = null;
   private timer: NodeJS.Timeout | null = null;
   private scanning = false;
   private lastProcessed = new Map<string, number>();
@@ -36,6 +41,7 @@ export class CandleguardEngine {
   constructor(private store: CandleguardStore, private client?: { getCandles: (s: string) => Promise<any>; getPositions: () => Promise<any>; hedgeCapability: () => Promise<{ verified: boolean; reason: string }>; verifyAccount: () => Promise<{ ok: boolean; reason: string }> }) {}
 
   health() {
+    const permission = this.canEnter();
     return {
       process: "UP",
       engine: this.state,
@@ -46,7 +52,8 @@ export class CandleguardEngine {
       reconciliation: this.reconciliation,
       hedgeMode: this.hedgeVerified ? "VERIFIED" : "UNVERIFIED",
       account: this.accountVerified ? "VERIFIED" : "UNVERIFIED",
-      entriesEnabled: this.entriesEnabled,
+      // Reported fail-closed: the stored flag AND a live re-evaluation of the gate must both agree.
+      entriesEnabled: this.entriesEnabled && permission.allowed,
       liveOrders: candleguardConfig.liveOrders,
       credentialsAvailable: credentialsPresent(),
       uptimeSec: Math.floor((Date.now() - this.startedAt) / 1000),
@@ -62,7 +69,44 @@ export class CandleguardEngine {
       signalsRejected: this.signalsRejected,
       lastScanFailures: this.lastScanFailures,
       build: getBuildInfo(),
+      entryBlockers: permission.blockers,
     };
+  }
+
+  // The one authoritative answer to "may a new entry be taken right now?". Evaluated from current
+  // state every time it is asked; nothing else in this class may compute entry permission.
+  canEnter(): EntryDecision {
+    return entryPermission({
+      state: this.state,
+      scannerRunning: this.scannerRunning,
+      accountVerified: this.accountVerified,
+      hedgeVerified: this.hedgeVerified,
+      reconciliation: this.reconciliation,
+      marketFresh: this.marketFresh,
+      marketDataState: this.marketDataState,
+      lastPollAt: this.lastPollAt,
+      nowMs: Date.now(),
+      liveOrders: candleguardConfig.liveOrders,
+    });
+  }
+
+  private applyEntryPermission(): EntryDecision {
+    const permission = this.canEnter();
+    this.entriesEnabled = permission.allowed;
+    return permission;
+  }
+
+  // Maps the highest-priority blocker to the lastError code shown on /health. Live-order
+  // configuration is deliberately not an error: it is reported separately as liveOrders.
+  private blockerError(permission: EntryDecision): string | null {
+    const has = (blocker: string) => (permission.blockers as string[]).includes(blocker);
+    if (has("GATE_ERROR")) return "ENTRY_GATE_ERROR";
+    if (has("ENGINE_NOT_RUNNING")) return this.lastError || "ENGINE_NOT_RUNNING";
+    if (has("ACCOUNT_UNVERIFIED")) return "ACCOUNT_UNVERIFIED";
+    if (has("RECONCILIATION_NOT_OK")) return this.reconciliationError || "RECONCILIATION_REQUIRED";
+    if (has("HEDGE_MODE_UNVERIFIED")) return "HEDGE_MODE_UNVERIFIED_ENTRIES_BLOCKED";
+    if (has("MARKET_DATA_NOT_FRESH")) return "MARKET_DATA_NOT_FRESH";
+    return null;
   }
 
   async boot() {
@@ -93,29 +137,37 @@ export class CandleguardEngine {
       return { ok: false, error: this.lastError };
     }
     this.state = "STARTING";
+    // Fail closed: nothing proven by an earlier run (or an earlier start attempt) is trusted. Every
+    // requirement is re-proven below, so a failed or partial restart can never leave stale
+    // "verified" flags that a still-running scanner would later act on.
+    this.entriesEnabled = false;
+    this.accountVerified = false;
+    this.hedgeVerified = false;
+    this.exchangeConnected = false;
+    this.reconciliation = "REQUIRED";
+    this.reconciliationError = null;
+    this.marketFresh = false;
+    this.marketDataState = "STALE";
+    this.lastPollAt = null;
     try {
       const account = await this.client?.verifyAccount();
-      this.accountVerified = Boolean(account?.ok);
+      this.accountVerified = account?.ok === true;
       if (!this.accountVerified) throw new Error(account?.reason || "ACCOUNT_UNVERIFIED");
       const hedge = await this.client?.hedgeCapability();
-      this.hedgeVerified = Boolean(hedge?.verified);
+      this.hedgeVerified = hedge?.verified === true;
       this.exchangeConnected = true;
       await this.recover();
       this.state = "RUNNING";
-      this.entriesEnabled = this.accountVerified && this.reconciliation === "OK" && this.hedgeVerified && this.marketFresh && candleguardConfig.liveOrders;
-      if (!this.accountVerified) this.lastError = "ACCOUNT_UNVERIFIED";
-      else if (this.reconciliation !== "OK") this.lastError = this.lastError || "RECONCILIATION_REQUIRED";
-      else if (!this.hedgeVerified) this.lastError = "HEDGE_MODE_UNVERIFIED_ENTRIES_BLOCKED";
-      else if (!this.marketFresh) this.lastError = "MARKET_DATA_NOT_FRESH";
-      else this.lastError = null;
+      const permission = this.applyEntryPermission();
+      this.lastError = this.blockerError(permission);
       this.startScanner();
       return { ok: true, state: this.state, entriesEnabled: this.entriesEnabled };
     } catch (e: any) {
       this.state = "RECONCILIATION_REQUIRED";
       this.entriesEnabled = false;
-      this.lastError = e.message;
-      console.error(JSON.stringify({ evt: "candleguard_start_failed", error: e.message }));
-      return { ok: false, error: e.message };
+      this.lastError = safeMessage(e);
+      console.error(JSON.stringify({ evt: "candleguard_start_failed", error: this.lastError }));
+      return { ok: false, error: this.lastError };
     }
   }
 
@@ -155,71 +207,90 @@ persist: (row) => this.store.persistSignal(row),
       this.lastScanFailures = scanned.results
         .filter((r) => r.retrieved === false)
         .slice(0, 5)
-        .map((r) => ({ symbol: r.symbol, reason: r.reason, error: r.error }));
-      if (scanned.failed && scanned.retrieved === 0) this.lastError = scanned.results.find((r) => r.error)?.error || "MARKET_DATA_FAILED";
-      else if (!this.accountVerified) this.lastError = "ACCOUNT_UNVERIFIED";
-      else if (!this.hedgeVerified) this.lastError = "HEDGE_MODE_UNVERIFIED_ENTRIES_BLOCKED";
-      else if (!this.marketFresh) this.lastError = "MARKET_DATA_NOT_FRESH";
-      else this.lastError = null;
-      this.entriesEnabled = this.accountVerified && this.hedgeVerified && this.reconciliation === "OK" && this.marketFresh && candleguardConfig.liveOrders;
-      const logKey = `${this.marketDataState}|${this.lastError}|${scanned.retrieved}|${scanned.failed}`;
-      if (logKey !== this.lastScanLogKey) {
-        this.lastScanLogKey = logKey;
-        console.log(JSON.stringify({ evt: "candleguard_scan", marketData: this.marketDataState, retrieved: scanned.retrieved, failed: scanned.failed, noNew: scanned.noNew, lastError: this.lastError, failures: this.lastScanFailures }));
-      }
+        .map((r) => ({ symbol: r.symbol, reason: r.reason, ...(r.error === undefined ? {} : { error: safeMessage(r.error) }) }));
+      const permission = this.applyEntryPermission();
+      if (scanned.failed && scanned.retrieved === 0) this.lastError = safeMessage(scanned.results.find((r) => r.error)?.error || "MARKET_DATA_FAILED");
+      else this.lastError = this.blockerError(permission);
+      this.lastScanErrorLogged = null;
+      this.logScan(scanned, permission);
     } catch (error: any) {
-      this.entriesEnabled = false;
       this.marketFresh = false;
       this.marketDataState = "STALE";
-      this.lastError = error?.message || "SCANNER_FAILED";
-      console.error(JSON.stringify({ evt: "candleguard_scan_error", error: this.lastError }));
+      this.lastError = error?.message ? safeMessage(error) : "SCANNER_FAILED";
+      this.lastScanFailures = [{ symbol: "*", reason: "SCANNER_EXCEPTION", error: this.lastError }];
+      this.applyEntryPermission();
+      // Identical repeated failures are logged once; the next healthy scan logs the recovery.
+      if (this.lastScanErrorLogged !== this.lastError) {
+        this.lastScanErrorLogged = this.lastError;
+        this.lastLogDegraded = true;
+        this.lastLogKey = "";
+        console.error(JSON.stringify({ evt: "candleguard_scan_error", error: this.lastError }));
+      }
     } finally {
       this.scanning = false;
     }
+  }
+
+  // One structured journal line per state change (not per poll). FRESH <-> NO_NEW_CANDLE is normal
+  // minute-to-minute behaviour and is not a change. Contains no credentials, headers or env values.
+  private logScan(scanned: { retrieved: number; failed: number; noNew: number }, permission: EntryDecision) {
+    const dataOk = this.marketDataState === "FRESH" || this.marketDataState === "NO_NEW_CANDLE";
+    const degraded = scanned.failed > 0 || !dataOk;
+    const signature = this.lastScanFailures.map((f) => `${f.symbol}:${f.reason}`).join(",");
+    const persistentBlockers = permission.blockers.filter((b) => b !== "MARKET_DATA_NOT_FRESH");
+    const key = [degraded ? "DEGRADED" : "OK", degraded ? this.lastError : "", signature, persistentBlockers.join(",")].join("|");
+    if (key === this.lastLogKey) return;
+    const recovered = this.lastLogDegraded && !degraded;
+    this.lastLogKey = key;
+    this.lastLogDegraded = degraded;
+    console.log(JSON.stringify({
+      evt: recovered ? "candleguard_scan_recovered" : "candleguard_scan_state",
+      marketData: this.marketDataState,
+      retrieved: scanned.retrieved,
+      failed: scanned.failed,
+      noNew: scanned.noNew,
+      lastError: this.lastError,
+      entriesAllowed: permission.allowed,
+      blockers: permission.blockers,
+      failures: this.lastScanFailures,
+    }));
   }
 
   stop() { this.entriesEnabled = false; this.scannerRunning = false; if (this.timer) clearInterval(this.timer); this.timer = null; this.state = this.active ? "RUNNING" : "STOPPED"; return { ok: true, state: this.state, managingActiveCycle: Boolean(this.active) }; }
   resume() { return this.start(); }
   forceStop() { this.entriesEnabled = false; this.state = "EMERGENCY"; this.reconciliation = "REQUIRED"; return { ok: true, state: this.state, note: "No live close is sent until hedge ownership is verified" }; }
 
+  private unresolved(code: string) {
+    this.reconciliation = "UNRESOLVED";
+    this.entriesEnabled = false;
+    this.reconciliationError = code;
+    this.lastError = code;
+  }
+
   async recover() {
     const row = this.store.active() as any;
     const positions = await this.client?.getPositions();
-    if (!Array.isArray(positions)) {
-      this.reconciliation = "UNRESOLVED";
-      this.entriesEnabled = false;
-      this.lastError = "POSITIONS_UNAVAILABLE";
-      return;
-    }
+    if (!Array.isArray(positions)) return this.unresolved("POSITIONS_UNAVAILABLE");
     const exposure = [];
     for (const position of positions) {
       const raw = position?.size ?? position?.quantity;
       const size = Number(raw);
-      if (raw === undefined || raw === null || raw === "" || !Number.isFinite(size)) {
-        this.reconciliation = "UNRESOLVED";
-        this.entriesEnabled = false;
-        this.lastError = "POSITION_SIZE_INVALID";
-        return;
-      }
+      if (raw === undefined || raw === null || raw === "" || !Number.isFinite(size)) return this.unresolved("POSITION_SIZE_INVALID");
       if (size !== 0) exposure.push(position);
     }
     if (!row) {
-      if (exposure.length) {
-        this.reconciliation = "UNRESOLVED";
-        this.entriesEnabled = false;
-        this.lastError = "UNMANAGED_EXCHANGE_EXPOSURE";
-        return;
-      }
+      if (exposure.length) return this.unresolved("UNMANAGED_EXCHANGE_EXPOSURE");
       this.reconciliation = "OK";
+      this.reconciliationError = null;
       return;
     }
     this.active = JSON.parse(row.payload);
-    this.reconciliation = "UNRESOLVED";
-    this.entriesEnabled = false;
-    this.lastError = "OWNERSHIP_UNPROVEN_ENTRIES_BLOCKED";
+    this.unresolved("OWNERSHIP_UNPROVEN_ENTRIES_BLOCKED");
   }
 
   evaluateSignal(symbol: string, candles: any[], nowSec: number) {
+    const permission = this.canEnter();
+    if (!permission.allowed) return { accepted: false, reason: "ENTRIES_BLOCKED", blockers: permission.blockers };
     if (this.active) return { accepted: false, reason: "ACTIVE_CYCLE_EXISTS" };
     const signal = lastFinalizedSignal(candles, nowSec);
     if (!signal || signal.signal.direction === "SKIP") return { accepted: false, reason: "NO_SIGNAL" };
