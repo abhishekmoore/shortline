@@ -153,11 +153,15 @@ if [[ "$ready" != "1" ]]; then
   rollback "port 8082 or local health not ready within 30s"
 fi
 
-sudo cp -a "$SITE" "$SITE_BACKUP"
-NGINX_CHANGED=1
-sudo python3 "$SRC/deploy/nginx_upsert.py" "$SITE" || rollback "nginx update failed"
-sudo nginx -t || rollback "nginx -t failed"
-sudo systemctl reload nginx || rollback "nginx reload failed"
+if sudo python3 "$SRC/deploy/nginx_upsert.py" --check "$SITE"; then
+  echo "Nginx CANDLEGUARD routes already correct. Skipping updater and reload."
+else
+  sudo cp -a "$SITE" "$SITE_BACKUP"
+  NGINX_CHANGED=1
+  sudo python3 "$SRC/deploy/nginx_upsert.py" "$SITE" || rollback "nginx update failed"
+  sudo nginx -t || rollback "nginx -t failed"
+  sudo systemctl reload nginx || rollback "nginx reload failed"
+fi
 curl -fsS http://127.0.0.1/candleguard/health >/dev/null || rollback "proxy health failed"
 
 echo "=== POSTFLIGHT ==="

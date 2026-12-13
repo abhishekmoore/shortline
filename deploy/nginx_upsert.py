@@ -1,6 +1,27 @@
 from pathlib import Path
 import sys
 
+CG_PROXY = "proxy_pass http://127.0.0.1:8082/candleguard/;"
+CG_ALIAS = "alias /var/www/candleguard-ui/;"
+
+BLOCK = """  location /candleguard/ {
+    proxy_pass http://127.0.0.1:8082/candleguard/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+
+  location /candleguard-ui/ {
+    alias /var/www/candleguard-ui/;
+    index index.html;
+    try_files $uri $uri/ /candleguard-ui/index.html;
+  }
+
+"""
+
+
 def is_inside_comment_or_string(src: str, pos: int) -> bool:
     i = 0
     in_squote = False
@@ -42,6 +63,7 @@ def is_inside_comment_or_string(src: str, pos: int) -> bool:
         i += 1
     return in_squote or in_dquote or in_line or in_block
 
+
 def find_matching_brace(src: str, open_idx: int) -> int:
     if open_idx >= len(src) or src[open_idx] != "{":
         raise SystemExit("expected opening brace")
@@ -82,7 +104,65 @@ def find_matching_brace(src: str, open_idx: int) -> int:
         i += 1
     raise SystemExit("unclosed brace")
 
-def strip_locations(src: str, name: str) -> str:
+
+def find_server_blocks(src: str):
+    blocks = []
+    i = 0
+    while True:
+        j = src.find("server", i)
+        if j < 0:
+            break
+        if is_inside_comment_or_string(src, j):
+            i = j + 6
+            continue
+        # require server as a directive word
+        before = src[j - 1] if j else " "
+        after = src[j + 6] if j + 6 < len(src) else ""
+        if (before.isalnum() or before == "_") or (after.isalnum() or after == "_"):
+            i = j + 6
+            continue
+        brace = src.find("{", j)
+        if brace < 0 or is_inside_comment_or_string(src, brace):
+            raise SystemExit("unparseable server block")
+        end = find_matching_brace(src, brace)
+        blocks.append((j, end))
+        i = end
+    return blocks
+
+
+def is_https_block(block: str) -> bool:
+    # HTTPS server listens on 443. HTTP redirect server listens on 80.
+    lowered = block.lower()
+    return "listen" in lowered and "443" in block and "ssl" in lowered
+
+
+def location_block(block: str, name: str):
+    needle = f"location {name}"
+    j = 0
+    while True:
+        k = block.find(needle, j)
+        if k < 0:
+            return None
+        if is_inside_comment_or_string(block, k):
+            j = k + len(needle)
+            continue
+        brace = block.find("{", k)
+        if brace < 0 or is_inside_comment_or_string(block, brace):
+            raise SystemExit(f"unparseable {name}")
+        end = find_matching_brace(block, brace)
+        return block[k:end]
+    return None
+
+
+def routes_correct(https: str) -> bool:
+    cg = location_block(https, "/candleguard/")
+    ui = location_block(https, "/candleguard-ui/")
+    if not cg or not ui:
+        return False
+    return CG_PROXY in cg and CG_ALIAS in ui
+
+
+def strip_locations_in(src: str, name: str) -> str:
     out = []
     i = 0
     needle = f"location {name}"
@@ -106,36 +186,54 @@ def strip_locations(src: str, name: str) -> str:
             i += 1
     return "".join(out)
 
-BLOCK = """  location /candleguard/ {
-    proxy_pass http://127.0.0.1:8082/candleguard/;
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-  }
 
-  location /candleguard-ui/ {
-    alias /var/www/candleguard-ui/;
-    index index.html;
-    try_files $uri $uri/ /candleguard-ui/index.html;
-  }
-
-"""
-
-def upsert(text: str) -> str:
-    text = strip_locations(text, "/candleguard/")
-    text = strip_locations(text, "/candleguard-ui/")
+def upsert(text: str) -> tuple[str, bool]:
+    """Return (text, changed). changed is False when both routes already exist and are correct."""
+    servers = find_server_blocks(text)
+    if not servers:
+        raise SystemExit("no server blocks")
+    https = [s for s in servers if is_https_block(text[s[0]:s[1]])]
+    if len(https) != 1:
+        raise SystemExit("expected exactly one HTTPS server block")
+    start, end = https[0]
+    block = text[start:end]
+    if routes_correct(block):
+        return text, False
+    # Update only the HTTPS server. Never touch the HTTP redirect server or Shortline routes.
+    updated = strip_locations_in(block, "/candleguard/")
+    updated = strip_locations_in(updated, "/candleguard-ui/")
     needle = "  location / {\n"
-    if text.count(needle) != 1:
-        raise SystemExit("expected exactly one SPA location")
-    return text.replace(needle, BLOCK + needle, 1)
+    if updated.count(needle) != 1:
+        raise SystemExit("expected exactly one SPA location in the HTTPS server")
+    updated = updated.replace(needle, BLOCK + needle, 1)
+    return text[:start] + updated + text[end:], True
 
-if __name__ == "__main__":
-    path = Path(sys.argv[1])
+
+def main():
+    args = sys.argv[1:]
+    check = False
+    if args and args[0] == "--check":
+        check = True
+        args = args[1:]
+    if len(args) != 1:
+        raise SystemExit("usage: nginx_upsert.py [--check] <site>")
+    path = Path(args[0])
     original = path.read_text()
     try:
-        path.write_text(upsert(original))
+        updated, changed = upsert(original)
     except SystemExit:
+        # leave original file unmodified on failure
         path.write_text(original)
         raise
+    if check:
+        print("NGINX_NEEDS_UPDATE" if changed else "NGINX_UNCHANGED")
+        raise SystemExit(1 if changed else 0)
+    if changed:
+        path.write_text(updated)
+        print("NGINX_UPDATED")
+    else:
+        print("NGINX_UNCHANGED")
+
+
+if __name__ == "__main__":
+    main()
