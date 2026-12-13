@@ -26,10 +26,10 @@ export function validateTradePlan(plan: TradePlan): { ok: boolean; reason: strin
   if (plan.entryPrice <= 0 || plan.referenceClose <= 0 || plan.quantity <= 0 || plan.maxLossUsd <= 0 || plan.targetProfitUsd <= 0) {
     return { ok: false, reason: "TRADE_PLAN_NON_POSITIVE" };
   }
-  if (plan.direction === "LONG" && !(plan.stopPrice < plan.entryPrice && plan.targetPrice > plan.entryPrice && plan.entryPrice > plan.referenceClose)) {
+  if (plan.direction === "LONG" && !(plan.stopPrice < plan.referenceClose && plan.referenceClose < plan.entryPrice && plan.targetPrice > plan.entryPrice)) {
     return { ok: false, reason: "LONG_LEVELS_INVALID" };
   }
-  if (plan.direction === "SHORT" && !(plan.stopPrice > plan.entryPrice && plan.targetPrice < plan.entryPrice && plan.entryPrice < plan.referenceClose)) {
+  if (plan.direction === "SHORT" && !(plan.targetPrice < plan.entryPrice && plan.entryPrice < plan.referenceClose && plan.referenceClose < plan.stopPrice)) {
     return { ok: false, reason: "SHORT_LEVELS_INVALID" };
   }
   if (!/^[a-zA-Z0-9_-]{1,32}$/.test(plan.clientOrderId)) return { ok: false, reason: "CLIENT_ORDER_ID_INVALID" };
