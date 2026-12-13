@@ -110,7 +110,13 @@ export class CandleguardStore {
         .run(fill.exchangeFillId, fill.cycleId, fill.realizedPnlUsd, fill.feeUsd ?? 0, fill.occurredAt);
       if (!inserted.changes) return { inserted: false, ledger: this.recoveryLedger() };
       const net = fill.realizedPnlUsd - (fill.feeUsd ?? 0);
-      this.db.prepare(`UPDATE cg_recovery_ledger SET outstanding_loss_usd=MAX(0, outstanding_loss_usd-net), cumulative_realized_pnl_usd=cumulative_realized_pnl_usd+net, updated_at=CURRENT_TIMESTAMP WHERE id=1`).run();
+      // Bind net P&L as a value. "net" is a local variable, not a SQLite column.
+      // A negative net result increases the outstanding recovery balance.
+      this.db.prepare(`UPDATE cg_recovery_ledger
+        SET outstanding_loss_usd=MAX(0, outstanding_loss_usd-?),
+            cumulative_realized_pnl_usd=cumulative_realized_pnl_usd+?,
+            updated_at=CURRENT_TIMESTAMP
+        WHERE id=1`).run(net, net);
       return { inserted: true, ledger: this.recoveryLedger() };
     });
     return tx();
