@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "fs";
 import path from "path";
-import { entryPermission, EntryGateInput, MAX_SCAN_AGE_MS } from "../src/candleguard/entryGate.js";
+import { entryPermission, EntryGateInput, MAX_SCAN_AGE_MS, MAX_CANDLE_AGE_MS } from "../src/candleguard/entryGate.js";
 import { CandleguardClient } from "../src/candleguard/client.js";
 import { CandleguardEngine } from "../src/candleguard/engine.js";
 import { createCandleguardApp } from "../src/candleguard/server.js";
@@ -18,6 +18,7 @@ const good: EntryGateInput = {
   marketFresh: true,
   marketDataState: "FRESH",
   lastPollAt: new Date(NOW - 5_000).toISOString(),
+  latestCandleAt: new Date(NOW - 30_000).toISOString(),
   nowMs: NOW,
   liveOrders: true,
 };
@@ -40,14 +41,35 @@ describe("entryPermission (the single authoritative gate)", () => {
     ["market flag false", { marketFresh: false }, "MARKET_DATA_NOT_FRESH"],
     ["market stale", { marketDataState: "STALE" }, "MARKET_DATA_NOT_FRESH"],
     ["market partial", { marketDataState: "PARTIAL" }, "MARKET_DATA_NOT_FRESH"],
-    ["no new candle", { marketDataState: "NO_NEW_CANDLE" }, "MARKET_DATA_NOT_FRESH"],
+    ["no new candle without freshness flag", { marketDataState: "NO_NEW_CANDLE", marketFresh: false }, "MARKET_DATA_NOT_FRESH"],
     ["never scanned", { lastPollAt: null }, "SCAN_NOT_RECENT"],
     ["unparseable poll time", { lastPollAt: "garbage" }, "SCAN_NOT_RECENT"],
+    ["missing finalized candle timestamp", { latestCandleAt: null }, "MARKET_DATA_NOT_FRESH"],
     ["scan too old", { lastPollAt: new Date(NOW - MAX_SCAN_AGE_MS - 1).toISOString() }, "SCAN_NOT_RECENT"],
     ["scan timestamp in the future", { lastPollAt: new Date(NOW + 1_000).toISOString() }, "SCAN_NOT_RECENT"],
     ["live orders disabled", { liveOrders: false }, "LIVE_ORDERS_DISABLED"],
   ])("blocks when %s", (_name, override, blocker) => {
     expect(entryPermission({ ...good, ...override } as EntryGateInput)).toEqual({ allowed: false, blockers: [blocker] });
+  });
+
+  it("allows NO_NEW_CANDLE when the latest finalized candle is still within the freshness window", () => {
+    expect(entryPermission({ ...good, marketDataState: "NO_NEW_CANDLE" })).toEqual({ allowed: true, blockers: [] });
+  });
+
+  it.each([
+    ["older than the candle freshness limit", new Date(NOW - MAX_CANDLE_AGE_MS - 1).toISOString()],
+    ["future-dated", new Date(NOW + 1_000).toISOString()],
+    ["invalid", "not-a-date"],
+  ])("blocks NO_NEW_CANDLE when its latest candle is %s", (_name, latestCandleAt) => {
+    expect(entryPermission({ ...good, marketDataState: "NO_NEW_CANDLE", latestCandleAt })).toEqual({
+      allowed: false,
+      blockers: ["MARKET_DATA_NOT_FRESH"],
+    });
+  });
+
+  it("treats the candle-age limit as inclusive", () => {
+    expect(entryPermission({ ...good, marketDataState: "NO_NEW_CANDLE", latestCandleAt: new Date(NOW - MAX_CANDLE_AGE_MS).toISOString() }).allowed).toBe(true);
+    expect(entryPermission({ ...good, marketDataState: "NO_NEW_CANDLE", latestCandleAt: new Date(NOW - MAX_CANDLE_AGE_MS - 1).toISOString() }).allowed).toBe(false);
   });
 
   it("treats the scan-age limit as inclusive", () => {
@@ -350,7 +372,7 @@ describe("CANDLEGUARD engine entry paths", () => {
       expect(engine.entriesEnabled).toBe(true);
       advance(MAX_SCAN_AGE_MS / 1000 + 1); // no scan completes
       expect(engine.entriesEnabled).toBe(true); // the stored flag is stale ...
-      expect(engine.canEnter().blockers).toEqual(["SCAN_NOT_RECENT"]); // ... but the gate is not
+      expect(engine.canEnter().blockers).toEqual(["MARKET_DATA_NOT_FRESH", "SCAN_NOT_RECENT"]); // both candle age and scan age independently fail closed
       expect((engine.health() as any).entriesEnabled).toBe(false);
       expect(engine.evaluateSignal("SOLUSD", freshCandles(), nowSec())).toMatchObject({ accepted: false, reason: "ENTRIES_BLOCKED" });
     });
