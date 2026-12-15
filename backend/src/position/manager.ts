@@ -201,7 +201,9 @@ export class PositionManager {
     try {
       const positions = await this.delta.getPositions();
       const pos = positions.find((p: any) => (p.product_symbol || p.symbol) === symbol);
-      const size = Math.abs(parseFloat(pos?.size || "0"));
+      const rawSize = pos ? positionSize(pos) : 0;
+      if (pos && rawSize === null) return { success: false, remaining: -1, error: "INVALID_POSITION_SIZE" };
+      const size = Math.abs(rawSize ?? 0);
       if (size <= 0) {
         return { success: true, remaining: 0 };
       }
@@ -221,7 +223,10 @@ export class PositionManager {
 
       await new Promise((r) => setTimeout(r, 1500));
       const after = await this.delta.getPositions();
-      const remaining = Math.abs(parseFloat(after.find((p: any) => (p.product_symbol || p.symbol) === symbol)?.size || "0"));
+      const afterPos = after.find((p: any) => (p.product_symbol || p.symbol) === symbol);
+      const rawRemaining = afterPos ? positionSize(afterPos) : 0;
+      if (afterPos && rawRemaining === null) return { success: false, remaining: -1, error: "INVALID_POSITION_SIZE" };
+      const remaining = Math.abs(rawRemaining ?? 0);
 
       if (remaining > 0) {
         return { success: false, remaining, error: "PARTIAL_OR_FAILED_CLOSE" };

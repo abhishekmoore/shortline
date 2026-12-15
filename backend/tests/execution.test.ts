@@ -286,6 +286,29 @@ describe("PositionManager emergency close", () => {
     }));
   });
 
+  it("closes a quantity-only position through the reduce-only order path", async () => {
+    const mockDelta = {
+      getPositions: vi.fn()
+        .mockResolvedValueOnce([{ product_symbol: "SOLUSD", quantity: "-3" }])
+        .mockResolvedValueOnce([{ product_symbol: "SOLUSD", quantity: "0" }]),
+      getProductBySymbol: vi.fn().mockResolvedValue({ id: 99, symbol: "SOLUSD" }),
+      placeOrder: vi.fn().mockResolvedValue({ state: "closed" }),
+    };
+    const mockDb = { db: { prepare: vi.fn().mockReturnValue({ run: vi.fn(), all: vi.fn().mockReturnValue([]) }) } };
+    const pm = new PositionManager(mockDelta as any, mockDb as any);
+    const result = await pm.emergencyClose("SOLUSD");
+    expect(result.success).toBe(true);
+    expect(result.remaining).toBe(0);
+    expect(mockDelta.placeOrder).toHaveBeenCalledTimes(1);
+    expect(mockDelta.placeOrder).toHaveBeenCalledWith(expect.objectContaining({
+      product_id: 99,
+      side: "buy",
+      order_type: "market_order",
+      reduce_only: "true",
+      size: 3,
+    }));
+  });
+
   it("reports partial close failure", async () => {
     const mockDelta = {
       getPositions: vi.fn()
