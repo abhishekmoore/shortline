@@ -53,6 +53,7 @@ export class Orchestrator {
   private openPositionCount = 0;
   private exposureUncertain = false;
   private lastError: string | null = null;
+  private profitExitInProgress = false;
   private plannerStatus = { status: "IDLE", activity: "idle", lastResult: null as unknown };
 
   private transitionLock = false;
@@ -255,6 +256,23 @@ export class Orchestrator {
           this.exposureUncertain = true;
           this.entriesEnabled = false;
           recordActivity({ severity: "error", component: "orchestrator", message: "position query failed — entries blocked" });
+        }
+
+        if (this.openPositionCount > 0 && !this.profitExitInProgress) {
+          this.profitExitInProgress = true;
+          try {
+            const profitExit = await this.positions.exitIfMarginRoi();
+            if (profitExit.exited) {
+              this.openPositionCount = 0;
+              recordActivity({ severity: "info", component: "exit", symbol: profitExit.symbol, message: "EXIT — margin ROI reached 5%", details: { roi: profitExit.roi } });
+            } else if (profitExit.reason) {
+              recordActivity({ severity: "error", component: "exit", symbol: profitExit.symbol, message: "margin ROI exit did not confirm flat — protective orders preserved", details: { roi: profitExit.roi, reason: profitExit.reason } });
+            }
+          } catch (err: any) {
+            recordActivity({ severity: "error", component: "exit", message: "margin ROI check failed", details: { error: err?.message || "failed" } });
+          } finally {
+            this.profitExitInProgress = false;
+          }
         }
 
         try {

@@ -1,6 +1,7 @@
 import { DeltaClient } from "../delta/client.js";
 import { DatabaseManager } from "../db/schema.js";
 import { logger, logEvent } from "../logger.js";
+import { shouldExitOnMarginRoi, MARGIN_ROI_EXIT_PERCENT } from "./profitExit.js";
 import crypto from "crypto";
 
 function isReduceOnly(value: unknown): boolean {
@@ -232,6 +233,34 @@ export class PositionManager {
       logger.error(err, "Emergency close failed");
       return { success: false, remaining: -1, error: err.message || "EMERGENCY_CLOSE_FAILED" };
     }
+  }
+
+  async exitIfMarginRoi(threshold = MARGIN_ROI_EXIT_PERCENT): Promise<{ exited: boolean; symbol?: string; roi?: number; reason?: string }> {
+    const positions = await this.delta.getPositions();
+    const validated = validatePositions(positions);
+    if (!validated.ok || validated.open === 0) return { exited: false };
+    for (const position of positions as any[]) {
+      const size = positionSize(position);
+      if (size === null || size === 0) continue;
+      const decision = shouldExitOnMarginRoi(position, threshold);
+      if (!decision.exit || decision.roi === null) continue;
+      const symbol = position.product_symbol || position.symbol;
+      if (!symbol) return { exited: false, roi: decision.roi, reason: "MISSING_SYMBOL" };
+      logger.info({ symbol, roi: decision.roi, threshold }, "Margin ROI exit threshold reached");
+      const close = await this.emergencyClose(symbol);
+      if (!close.success || close.remaining !== 0) {
+        return { exited: false, symbol, roi: decision.roi, reason: close.error || "CLOSE_NOT_CONFIRMED" };
+      }
+      const productId = Number(position.product_id);
+      if (Number.isFinite(productId)) {
+        const cleanup = await this.cancelResidualOrders(productId);
+        if (cleanup.remaining !== 0) {
+          logger.warn({ symbol, cleanup }, "Residual protective orders remain after margin ROI exit");
+        }
+      }
+      return { exited: true, symbol, roi: decision.roi };
+    }
+    return { exited: false };
   }
 
   async ensureProtection(position: any): Promise<{ ok: boolean; error?: string; stopLoss?: number; takeProfit?: number }> {
