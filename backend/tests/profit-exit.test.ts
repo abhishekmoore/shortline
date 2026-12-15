@@ -3,19 +3,19 @@ import { marginRoiPercent, shouldExitOnMarginRoi, MARGIN_ROI_EXIT_PERCENT } from
 
 describe("SHORTLINE margin ROI exit", () => {
   it("calculates margin ROI from position PNL and allocated margin, not price movement", () => {
-    expect(MARGIN_ROI_EXIT_PERCENT).toBe(5);
+    expect(MARGIN_ROI_EXIT_PERCENT).toBe(2.5);
     expect(marginRoiPercent(5, 100)).toBe(5);
     expect(marginRoiPercent(3, 100)).toBe(3);
     expect(marginRoiPercent(3.9, 100)).toBeCloseTo(3.9);
     expect(marginRoiPercent(4.5, 100)).toBeCloseTo(4.5);
-    // A 5% price move is not a 5% margin ROI. Only PNL / margin is used.
+    // A 2.5% price move is not a 2.5% margin ROI. Only PNL / margin is used.
     expect(marginRoiPercent(5, 100)).not.toBe(1.667);
   });
 
-  it("exits at exactly 5% and above, and not below", () => {
-    expect(shouldExitOnMarginRoi({ unrealized_pnl: "5", margin: "100" }).exit).toBe(true);
-    expect(shouldExitOnMarginRoi({ unrealized_pnl: "5.01", margin: "100" }).exit).toBe(true);
-    expect(shouldExitOnMarginRoi({ unrealized_pnl: "4.99", margin: "100" }).exit).toBe(false);
+  it("exits at exactly 2.5% and above, and not below", () => {
+    expect(shouldExitOnMarginRoi({ unrealized_pnl: "2.5", margin: "100" }).exit).toBe(true);
+    expect(shouldExitOnMarginRoi({ unrealized_pnl: "2.51", margin: "100" }).exit).toBe(true);
+    expect(shouldExitOnMarginRoi({ unrealized_pnl: "2.49", margin: "100" }).exit).toBe(false);
     expect(shouldExitOnMarginRoi({ unrealized_pnl: "-2", margin: "100" }).exit).toBe(false);
   });
 
