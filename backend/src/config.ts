@@ -8,7 +8,7 @@ const ConfigSchema = z.object({
   TRADING_MODE: z.literal("LIVE"),
   MARGIN_MODE: z.literal("ISOLATED"),
   POSITION_SIDE: z.literal("SHORT"),
-  MAX_MARGIN_FRACTION: z.coerce.number().min(0).max(1).default(0.02),
+  MAX_MARGIN_FRACTION: z.coerce.number().min(0).max(1).default(1),
   MAX_OPEN_POSITIONS: z.coerce.number().int().positive().default(1),
   DEFAULT_LEVERAGE: z.coerce.number().int().min(1).max(5).default(3),
   MAX_LEVERAGE: z.coerce.number().int().min(1).max(5).default(5),
