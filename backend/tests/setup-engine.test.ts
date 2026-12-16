@@ -94,57 +94,103 @@ describe("structure-based short qualification", () => {
     }
   });
 
-describe("fresh short after an extended move", () => {
-  function extendedThenStructure(): Candle[] {
+describe("fresh structure after an extended move", () => {
+  function declining(n = 70, start = 1.3, step = 0.004): Candle[] {
     const out: Candle[] = [];
-    let price = 1.4;
-    for (let i = 0; i < 70; i++) {
-      price = Math.max(0.8, price - 0.006);
-      out.push({ time: 1_800_000_000 + i * 900, open: price + 0.004, high: price + 0.008, low: price - 0.006, close: price });
+    let price = start;
+    for (let i = 0; i < n; i++) {
+      price = Math.max(0.7, price - step);
+      out.push({ time: 1_800_000_000 + i * 900, open: price + 0.002, high: price + 0.005, low: price - 0.004, close: price });
     }
-    // Prior extension, then a pullback that makes a lower high and rejects.
-    const base = out[out.length - 1].close;
-    out[out.length - 8].low = base - 0.04;
-    out[out.length - 7] = { time: out[out.length - 7].time, open: base - 0.01, high: base + 0.01, low: base - 0.03, close: base };
-    out[out.length - 4].high = base + 0.03;
-    out[out.length - 2].high = base + 0.015;
-    out[out.length - 1] = { time: out[out.length - 1].time, open: base + 0.008, high: base + 0.012, low: base - 0.004, close: base - 0.002 };
-    out[out.length - 20].low = base - 0.12;
     return out;
   }
 
-  it("does not treat a fresh lower-high after the low as an unconditional EXTENDED_MOVE", () => {
-    const series = extendedThenStructure();
+  function swingHigh(series: Candle[], index: number, price: number) {
+    series[index].high = price;
+    for (const j of [index - 2, index - 1, index + 1, index + 2]) {
+      if (series[j]) series[j].high = Math.min(series[j].high, price - 0.004);
+    }
+  }
+
+  function swingLow(series: Candle[], index: number, price: number) {
+    series[index].low = price;
+    for (const j of [index - 2, index - 1, index + 1, index + 2]) {
+      if (series[j]) series[j].low = Math.max(series[j].low, price + 0.004);
+    }
+  }
+
+  it("qualifies a fresh lower-high after an extended move", () => {
+    const series = declining();
+    const base = series[series.length - 1].close;
+    swingHigh(series, series.length - 9, base + 0.02);
+    swingHigh(series, series.length - 5, base + 0.008);
+    swingLow(series, series.length - 8, base - 0.05);
+    series[series.length - 1] = { time: series[series.length - 1].time, open: base + 0.003, high: base + 0.004, low: base - 0.002, close: base - 0.001 };
     const mark = series[series.length - 1].close;
     const result = analyzeShortSetup({ symbol: "ZECUSD", candles15m: series, bid: mark, ask: mark + 0.0002, mark, tick: 0.0001, nowSec: series[series.length - 1].time });
+    expect(result.ok).toBe(true);
+    expect(["lower_high_continuation", "failed_recovery", "pullback_continuation"]).toContain(result.telemetry.setupType);
+    expect(result.telemetry.netRR).toBeGreaterThanOrEqual(2);
     expect(result.reason).not.toBe("EXTENDED_MOVE");
-    if (result.ok) {
-      expect(["failed_recovery", "pullback_continuation", "lower_high_continuation", "breakdown_retest", "resistance_rejection"]).toContain(result.telemetry.setupType);
-      expect(result.telemetry.netRR).toBeGreaterThanOrEqual(2);
-    }
   });
 
-  it("still rejects a chase while price is extended and has not left the low", () => {
-    const series = extendedThenStructure();
-    const extreme = Math.min(...series.slice(-6).map((c) => c.low));
-    series[series.length - 1] = { ...series[series.length - 1], open: extreme + 0.001, high: extreme + 0.002, low: extreme - 0.01, close: extreme - 0.008 };
+  it("qualifies a failed recovery back through EMA20", () => {
+    const series = declining(80, 1.2, 0.002);
+    const base = series[series.length - 1].close;
+    swingHigh(series, series.length - 10, base + 0.045);
+    swingHigh(series, series.length - 5, base + 0.012);
+    swingLow(series, series.length - 20, base - 0.08);
+    series[series.length - 1] = { time: series[series.length - 1].time, open: base + 0.02, high: base + 0.03, low: base - 0.001, close: base - 0.001 };
+    const mark = series[series.length - 1].close;
+    const result = analyzeShortSetup({ symbol: "MUSD", candles15m: series, bid: mark, ask: mark + 0.0002, mark, tick: 0.0001, nowSec: series[series.length - 1].time });
+    expect(result.ok).toBe(true);
+    expect(result.telemetry.setupType).toBe("failed_recovery");
+    expect(result.telemetry.netRR).toBeGreaterThanOrEqual(2);
+  });
+
+  it("qualifies a genuine breakdown and retest of the recently broken support", () => {
+    const series = declining();
+    const level = series[series.length - 14].close - 0.01;
+    swingLow(series, series.length - 14, level);
+    for (let i = series.length - 10; i < series.length - 3; i++) {
+      series[i].close = level - 0.015;
+      series[i].open = level - 0.008;
+      series[i].high = level - 0.004;
+      series[i].low = level - 0.02;
+    }
+    swingLow(series, series.length - 22, level - 0.14);
+    series[series.length - 1] = { time: series[series.length - 1].time, open: level + 0.002, high: level + 0.003, low: level - 0.003, close: level - 0.001 };
     const mark = series[series.length - 1].close;
     const result = analyzeShortSetup({ symbol: "ZECUSD", candles15m: series, bid: mark, ask: mark + 0.0002, mark, tick: 0.0001, nowSec: series[series.length - 1].time });
-    if (!result.ok) expect(["EXTENDED_MOVE", "NO_VALID_SHORT_SETUP", "STOP_TOO_WIDE", "NO_REALISTIC_SUPPORT"]).toContain(result.reason);
-    expect(result.ok && result.telemetry.setupType === "bearish_momentum").toBe(false);
+    expect(result.ok).toBe(true);
+    expect(result.telemetry.setupType).toBe("breakdown_retest");
+    expect(result.telemetry.takeProfit).toBeLessThan(level);
+    expect(result.telemetry.netRR).toBeGreaterThanOrEqual(2);
   });
 
-  it("prices reward against a support that pays the actual stop distance", () => {
-    const series = extendedThenStructure();
+  it("rejects a chase that is still at the extended low", () => {
+    const series = declining();
+    const extreme = Math.min(...series.slice(-8).map((c) => c.low)) - 0.03;
+    series[series.length - 1] = { ...series[series.length - 1], open: extreme + 0.001, high: extreme + 0.002, low: extreme - 0.004, close: extreme };
     const mark = series[series.length - 1].close;
-    series[series.length - 3].low = mark - 0.004;
-    series[series.length - 18].low = mark - 0.08;
+    const result = analyzeShortSetup({ symbol: "ZECUSD", candles15m: series, bid: mark, ask: mark + 0.0002, mark, tick: 0.0001, nowSec: series[series.length - 1].time });
+    expect(result.ok).toBe(false);
+    expect(["EXTENDED_MOVE", "NO_VALID_SHORT_SETUP"]).toContain(result.reason);
+  });
+
+  it("does not claim 2R by targeting beyond an unbroken nearer support", () => {
+    const series = declining();
+    const base = series[series.length - 1].close;
+    swingHigh(series, series.length - 8, base + 0.02);
+    swingHigh(series, series.length - 4, base + 0.008);
+    swingLow(series, series.length - 6, base - 0.01);
+    swingLow(series, series.length - 20, base - 0.1);
+    series[series.length - 1] = { time: series[series.length - 1].time, open: base + 0.003, high: base + 0.004, low: base - 0.001, close: base - 0.001 };
+    const mark = series[series.length - 1].close;
+    const nearer = series[series.length - 6].low;
     const result = analyzeShortSetup({ symbol: "MUSD", candles15m: series, bid: mark, ask: mark + 0.0002, mark, tick: 0.0001, nowSec: series[series.length - 1].time });
-    if (result.ok) {
-      expect(result.telemetry.takeProfit).toBeLessThan(mark - 0.01);
-      expect(result.telemetry.netRR).toBeGreaterThanOrEqual(2);
-    } else {
-      expect(result.reason).not.toBe("EXTENDED_MOVE");
-    }
+    expect(result.ok).toBe(false);
+    expect(["TARGET_BLOCKED_BY_SUPPORT", "NET_RR_BELOW_2"]).toContain(result.reason);
+    expect(result.telemetry.takeProfit == null || result.telemetry.takeProfit > nearer - 0.001).toBe(true);
   });
 });

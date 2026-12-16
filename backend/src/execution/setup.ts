@@ -115,6 +115,23 @@ function snap(price: number, tick: number, direction: "up" | "down"): number {
   return Number((steps * tick).toFixed(decimals));
 }
 
+
+function supportWasBroken(lows: { index: number; price: number }[], candles: Candle[], price: number): boolean {
+  const swing = lows.find((s) => s.price === price);
+  if (!swing) return false;
+  return candles.slice(swing.index + 1).some((c) => c.close < price);
+}
+
+function recentlyBrokenSupport(lows: { index: number; price: number }[], candles: Candle[], mark: number, atr: number): number | null {
+  const recent = lows.filter((s) => s.index >= candles.length - 36 && s.index <= candles.length - 4);
+  for (const swing of [...recent].reverse()) {
+    const brokenAfter = candles.slice(swing.index + 1, -1).some((c) => c.close < swing.price);
+    const retesting = mark <= swing.price + atr * 0.45 && mark >= swing.price - atr * 0.4;
+    if (brokenAfter && retesting) return swing.price;
+  }
+  return null;
+}
+
 function fail(telemetry: SetupTelemetry, reason: string): SetupResult {
   return { ok: false, reason, telemetry: { ...telemetry, qualified: false, reason } };
 }
@@ -186,16 +203,14 @@ export function analyzeShortSetup(input: SetupInput): SetupResult {
   const rejectedPullback = bearishClose && lastCandle.close <= ema20;
   const pullbackContinuation = ema20 < ema50 && recentExtended && pulledBack && rejectedPullback && !extendedNow;
   const failedRecovery = ema20 < ema50 && lowerHigh && lastCandle.high >= ema20 && lastCandle.close < ema20 && bearishClose && !extendedNow;
-  const priorSupport = lows.length >= 2 ? lows[lows.length - 2].price : null;
-  const brokeEarlier = priorSupport !== null && candles.slice(-8, -1).some((c) => c.close < priorSupport);
-  const retestingBrokenSupport = priorSupport !== null && mark <= priorSupport + atr * 0.45 && mark >= priorSupport - atr * 0.35;
-  const breakdownRetest = brokeEarlier && retestingBrokenSupport && bearishClose && offTheLow;
+  const brokenSupport = recentlyBrokenSupport(lows, candles, mark, atr);
+  const breakdownRetest = brokenSupport !== null && bearishClose && offTheLow;
   const freshStructureAfterExtension = recentExtended && offTheLow && ema20 < ema50 && (lowerHigh || rejectedPullback || failedRecovery || breakdownRetest);
   const resistanceRejection = nearResistance && bearishClose && lastCandle.high >= resistance * 0.997 && (rsi ?? 50) < 62;
   let setupType = "none";
   if (failedRecovery) setupType = "failed_recovery";
-  else if (pullbackContinuation) setupType = "pullback_continuation";
   else if (breakdownRetest) setupType = "breakdown_retest";
+  else if (pullbackContinuation) setupType = "pullback_continuation";
   else if (resistanceRejection) setupType = "resistance_rejection";
   else if (lowerHigh && ema20 < ema50 && (offTheLow || !extendedNow)) setupType = "lower_high_continuation";
   else if (ema20 < ema50 && (rsi ?? 50) < 48 && bearishClose && !extendedNow) setupType = "bearish_momentum";
@@ -212,11 +227,17 @@ export function analyzeShortSetup(input: SetupInput): SetupResult {
   if (stopLoss - entry < atr * 0.4) return fail({ ...base, atr, support, resistance, setupType, entry, stopLoss }, "STOP_TOO_TIGHT");
   if ((stopLoss - entry) / entry > 0.06) return fail({ ...base, atr, support, resistance, setupType, entry, stopLoss }, "STOP_TOO_WIDE");
   const risk = stopLoss - entry;
-  // Target the nearest support that actually pays the proposed risk, not the first micro low.
-  const viableSupport = supportsBelow.filter((price) => entry - price >= risk * 2).sort((a, b) => b - a)[0] ?? null;
-  if (!viableSupport) return fail({ ...base, atr, support, resistance, setupType, entry, stopLoss }, support && entry - support < risk * 2 ? "TARGET_BLOCKED_BY_SUPPORT" : "NO_REALISTIC_SUPPORT");
+  const nearestSupport = support;
+  const brokenThrough = nearestSupport !== null && supportWasBroken(lows, candles, nearestSupport);
+  // A deeper target is allowed only when this is a breakdown retest and the nearer support is already broken.
+  const deeperSupport = setupType === "breakdown_retest" && brokenThrough
+    ? supportsBelow.filter((price) => price < nearestSupport! && !supportWasBroken(lows, candles, price)).sort((a, b) => b - a)[0] ?? null
+    : null;
+  const viableSupport = deeperSupport ?? nearestSupport;
+  if (!viableSupport || !(viableSupport < entry)) return fail({ ...base, atr, support, resistance, setupType, entry, stopLoss }, "NO_REALISTIC_SUPPORT");
   const takeProfit = snap(viableSupport, input.tick, "down");
   if (!(takeProfit > 0 && takeProfit < entry)) return fail({ ...base, atr, support: viableSupport, resistance, setupType, entry, stopLoss }, "TARGET_BLOCKED_BY_SUPPORT");
+  if (!deeperSupport && entry - takeProfit < risk * 2) return fail({ ...base, atr, support: viableSupport, resistance, setupType, entry, stopLoss, takeProfit }, "TARGET_BLOCKED_BY_SUPPORT");
 
   const reward = entry - takeProfit;
   const fee = entry * feeRate * 2;
