@@ -173,23 +173,35 @@ export function analyzeShortSetup(input: SetupInput): SetupResult {
   const spread = Math.max(0, ask - bid);
   if (spread / mark > 0.005) return fail({ ...base, atr }, "EXCESSIVE_SPREAD");
   const resistance = [...highs].reverse().find((s) => s.price >= mark * 0.995)?.price ?? Math.max(...candles.slice(-20).map((c) => c.high));
-  const support = [...lows].reverse().find((s) => s.price < mark)?.price ?? null;
+  const supportsBelow = lows.filter((s) => s.price < mark).map((s) => s.price);
+  const support = supportsBelow.length ? Math.max(...supportsBelow) : null;
   const lowerHigh = highs.length >= 2 && highs[highs.length - 1].price < highs[highs.length - 2].price;
-  const nearResistance = Math.abs(mark - resistance) <= atr * 0.6;
-  const brokeSupport = support !== null && lastCandle.close < support && lastCandle.low < support;
+  const nearResistance = Math.abs(mark - resistance) <= atr * 0.8;
+  const bearishClose = lastCandle.close < lastCandle.open;
   const extendedNow = mark < ema20 - atr * 2;
   const recentExtended = candles.slice(-12).some((c) => c.low < ema20 - atr * 2);
-  const pulledBack = mark >= ema20 - atr * 0.8 && mark <= ema20 + atr * 0.3;
-  const rejectedPullback = lastCandle.close < lastCandle.open && lastCandle.close <= ema20;
+  const recentExtreme = Math.min(...candles.slice(-12).map((c) => c.low));
+  const offTheLow = mark > recentExtreme + atr * 0.35;
+  const pulledBack = mark >= ema20 - atr * 1.2 && mark <= ema20 + atr * 0.5;
+  const rejectedPullback = bearishClose && lastCandle.close <= ema20;
   const pullbackContinuation = ema20 < ema50 && recentExtended && pulledBack && rejectedPullback && !extendedNow;
+  const failedRecovery = ema20 < ema50 && lowerHigh && lastCandle.high >= ema20 && lastCandle.close < ema20 && bearishClose && !extendedNow;
+  const priorSupport = lows.length >= 2 ? lows[lows.length - 2].price : null;
+  const brokeEarlier = priorSupport !== null && candles.slice(-8, -1).some((c) => c.close < priorSupport);
+  const retestingBrokenSupport = priorSupport !== null && mark <= priorSupport + atr * 0.45 && mark >= priorSupport - atr * 0.35;
+  const breakdownRetest = brokeEarlier && retestingBrokenSupport && bearishClose && offTheLow;
+  const freshStructureAfterExtension = recentExtended && offTheLow && ema20 < ema50 && (lowerHigh || rejectedPullback || failedRecovery || breakdownRetest);
+  const resistanceRejection = nearResistance && bearishClose && lastCandle.high >= resistance * 0.997 && (rsi ?? 50) < 62;
   let setupType = "none";
-  if (nearResistance && lastCandle.close < lastCandle.open) setupType = "resistance_rejection";
+  if (failedRecovery) setupType = "failed_recovery";
   else if (pullbackContinuation) setupType = "pullback_continuation";
-  else if (brokeSupport) setupType = "breakdown_retest";
-  else if (lowerHigh && ema20 < ema50) setupType = "lower_high_continuation";
-  else if (ema20 < ema50 && (rsi ?? 50) < 45 && !extendedNow) setupType = "bearish_momentum";
+  else if (breakdownRetest) setupType = "breakdown_retest";
+  else if (resistanceRejection) setupType = "resistance_rejection";
+  else if (lowerHigh && ema20 < ema50 && (offTheLow || !extendedNow)) setupType = "lower_high_continuation";
+  else if (ema20 < ema50 && (rsi ?? 50) < 48 && bearishClose && !extendedNow) setupType = "bearish_momentum";
   if (setupType === "none") return fail({ ...base, atr, support, resistance, direction: ema20 < ema50 ? "bearish" : "neutral" }, "NO_VALID_SHORT_SETUP");
-  if (extendedNow) return fail({ ...base, atr, support, resistance, setupType, direction: "bearish" }, "EXTENDED_MOVE");
+  // An extended move is not a reason to ignore a fresh short that formed after the low.
+  if (extendedNow && !freshStructureAfterExtension) return fail({ ...base, atr, support, resistance, setupType, direction: "bearish" }, "EXTENDED_MOVE");
 
   const entry = snap(bid, input.tick, "down");
   if (!(entry > 0)) return fail({ ...base, atr, support, resistance, setupType }, "INVALID_ENTRY");
@@ -199,11 +211,13 @@ export function analyzeShortSetup(input: SetupInput): SetupResult {
   if (!(stopLoss > entry)) return fail({ ...base, atr, support, resistance, setupType, entry }, "INVALID_STOP");
   if (stopLoss - entry < atr * 0.4) return fail({ ...base, atr, support, resistance, setupType, entry, stopLoss }, "STOP_TOO_TIGHT");
   if ((stopLoss - entry) / entry > 0.06) return fail({ ...base, atr, support, resistance, setupType, entry, stopLoss }, "STOP_TOO_WIDE");
-  if (!support || !(support < entry)) return fail({ ...base, atr, support, resistance, setupType, entry, stopLoss }, "NO_REALISTIC_SUPPORT");
-  const takeProfit = snap(support, input.tick, "down");
-  if (!(takeProfit > 0 && takeProfit < entry)) return fail({ ...base, atr, support, resistance, setupType, entry, stopLoss }, "TARGET_BLOCKED_BY_SUPPORT");
-
   const risk = stopLoss - entry;
+  // Target the nearest support that actually pays the proposed risk, not the first micro low.
+  const viableSupport = supportsBelow.filter((price) => entry - price >= risk * 2).sort((a, b) => b - a)[0] ?? null;
+  if (!viableSupport) return fail({ ...base, atr, support, resistance, setupType, entry, stopLoss }, support && entry - support < risk * 2 ? "TARGET_BLOCKED_BY_SUPPORT" : "NO_REALISTIC_SUPPORT");
+  const takeProfit = snap(viableSupport, input.tick, "down");
+  if (!(takeProfit > 0 && takeProfit < entry)) return fail({ ...base, atr, support: viableSupport, resistance, setupType, entry, stopLoss }, "TARGET_BLOCKED_BY_SUPPORT");
+
   const reward = entry - takeProfit;
   const fee = entry * feeRate * 2;
   const slip = Math.max(spread, input.tick);
@@ -223,7 +237,7 @@ export function analyzeShortSetup(input: SetupInput): SetupResult {
     grossRR: Number(grossRR.toFixed(2)),
     netRR: Number(netRR.toFixed(2)),
     atr,
-    support,
+    support: viableSupport,
     resistance,
     confirmation: `${setupType}; rsi ${rsi?.toFixed(1) ?? "n/a"}`,
     qualified: netRR >= 2,

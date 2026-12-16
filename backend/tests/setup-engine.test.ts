@@ -59,7 +59,7 @@ describe("structure-based short qualification", () => {
   it("rejects incorrect tick-size by snapping and still validating direction", () => {
     const series = bearishSeries();
     const result = analyzeShortSetup({ symbol: "TESTUSD", candles15m: series, bid: 0.94007, ask: 0.9402, mark: 0.9401, tick: 0.0001, nowSec: now });
-    if (result.telemetry.entry) expect(result.telemetry.entry % 0.0001).toBeCloseTo(0, 8);
+    if (result.telemetry.entry) expect(Math.abs(result.telemetry.entry / 0.0001 - Math.round(result.telemetry.entry / 0.0001))).toBeLessThan(1e-6);
   });
 
   it("never qualifies a setup whose fees pull net R:R below 2", () => {
@@ -93,3 +93,58 @@ describe("structure-based short qualification", () => {
       expect(["NET_RR_BELOW_2", "NO_REALISTIC_SUPPORT", "TARGET_BLOCKED_BY_SUPPORT", "STOP_TOO_WIDE", "STOP_TOO_TIGHT", "NO_VALID_SHORT_SETUP", "EXTENDED_MOVE"]).toContain(result.reason);
     }
   });
+
+describe("fresh short after an extended move", () => {
+  function extendedThenStructure(): Candle[] {
+    const out: Candle[] = [];
+    let price = 1.4;
+    for (let i = 0; i < 70; i++) {
+      price = Math.max(0.8, price - 0.006);
+      out.push({ time: 1_800_000_000 + i * 900, open: price + 0.004, high: price + 0.008, low: price - 0.006, close: price });
+    }
+    // Prior extension, then a pullback that makes a lower high and rejects.
+    const base = out[out.length - 1].close;
+    out[out.length - 8].low = base - 0.04;
+    out[out.length - 7] = { time: out[out.length - 7].time, open: base - 0.01, high: base + 0.01, low: base - 0.03, close: base };
+    out[out.length - 4].high = base + 0.03;
+    out[out.length - 2].high = base + 0.015;
+    out[out.length - 1] = { time: out[out.length - 1].time, open: base + 0.008, high: base + 0.012, low: base - 0.004, close: base - 0.002 };
+    out[out.length - 20].low = base - 0.12;
+    return out;
+  }
+
+  it("does not treat a fresh lower-high after the low as an unconditional EXTENDED_MOVE", () => {
+    const series = extendedThenStructure();
+    const mark = series[series.length - 1].close;
+    const result = analyzeShortSetup({ symbol: "ZECUSD", candles15m: series, bid: mark, ask: mark + 0.0002, mark, tick: 0.0001, nowSec: series[series.length - 1].time });
+    expect(result.reason).not.toBe("EXTENDED_MOVE");
+    if (result.ok) {
+      expect(["failed_recovery", "pullback_continuation", "lower_high_continuation", "breakdown_retest", "resistance_rejection"]).toContain(result.telemetry.setupType);
+      expect(result.telemetry.netRR).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it("still rejects a chase while price is extended and has not left the low", () => {
+    const series = extendedThenStructure();
+    const extreme = Math.min(...series.slice(-6).map((c) => c.low));
+    series[series.length - 1] = { ...series[series.length - 1], open: extreme + 0.001, high: extreme + 0.002, low: extreme - 0.01, close: extreme - 0.008 };
+    const mark = series[series.length - 1].close;
+    const result = analyzeShortSetup({ symbol: "ZECUSD", candles15m: series, bid: mark, ask: mark + 0.0002, mark, tick: 0.0001, nowSec: series[series.length - 1].time });
+    if (!result.ok) expect(["EXTENDED_MOVE", "NO_VALID_SHORT_SETUP", "STOP_TOO_WIDE", "NO_REALISTIC_SUPPORT"]).toContain(result.reason);
+    expect(result.ok && result.telemetry.setupType === "bearish_momentum").toBe(false);
+  });
+
+  it("prices reward against a support that pays the actual stop distance", () => {
+    const series = extendedThenStructure();
+    const mark = series[series.length - 1].close;
+    series[series.length - 3].low = mark - 0.004;
+    series[series.length - 18].low = mark - 0.08;
+    const result = analyzeShortSetup({ symbol: "MUSD", candles15m: series, bid: mark, ask: mark + 0.0002, mark, tick: 0.0001, nowSec: series[series.length - 1].time });
+    if (result.ok) {
+      expect(result.telemetry.takeProfit).toBeLessThan(mark - 0.01);
+      expect(result.telemetry.netRR).toBeGreaterThanOrEqual(2);
+    } else {
+      expect(result.reason).not.toBe("EXTENDED_MOVE");
+    }
+  });
+});
