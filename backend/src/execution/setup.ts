@@ -239,11 +239,9 @@ export function analyzeShortSetup(input: SetupInput): SetupResult {
   if ((stopLoss - entry) / entry > 0.06) return fail({ ...base, atr, support, resistance, setupType, entry, stopLoss }, "STOP_TOO_WIDE");
   const risk = stopLoss - entry;
   const nearestSupport = support;
-  const nearestSwing = lows.find((s) => s.price === nearestSupport);
-  const brokenThrough = isRecentConfirmedBreakdown(nearestSwing, candles, mark, atr);
-  // A deeper target requires this setup to be a valid retest of a recent, unreclaimed breakdown.
-  const deeperSupport = setupType === "breakdown_retest" && brokenThrough
-    ? supportsBelow.filter((price) => price < nearestSupport! && !isRecentConfirmedBreakdown(lows.find((s) => s.price === price), candles, mark, atr)).sort((a, b) => b - a)[0] ?? null
+  // The broken level is the exact level from recentlyBrokenSupport, which may sit above the mark during a retest.
+  const deeperSupport = setupType === "breakdown_retest" && brokenSupport !== null
+    ? supportsBelow.filter((price) => price < brokenSupport).sort((a, b) => b - a)[0] ?? null
     : null;
   const viableSupport = deeperSupport ?? nearestSupport;
   if (!viableSupport || !(viableSupport < entry)) return fail({ ...base, atr, support, resistance, setupType, entry, stopLoss }, "NO_REALISTIC_SUPPORT");

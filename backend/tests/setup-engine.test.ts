@@ -153,17 +153,19 @@ describe("fresh structure after an extended move", () => {
     const level = series[series.length - 14].close - 0.01;
     swingLow(series, series.length - 14, level);
     for (let i = series.length - 10; i < series.length - 3; i++) {
-      series[i].close = level - 0.015;
-      series[i].open = level - 0.008;
-      series[i].high = level - 0.004;
-      series[i].low = level - 0.02;
+      series[i].close = level - 0.012;
+      series[i].open = level - 0.006;
+      series[i].high = level - 0.003;
+      series[i].low = level - 0.008;
     }
-    swingLow(series, series.length - 22, level - 0.14);
+    const deeper = level - 0.14;
+    swingLow(series, series.length - 22, deeper);
     series[series.length - 1] = { time: series[series.length - 1].time, open: level + 0.002, high: level + 0.003, low: level - 0.003, close: level - 0.001 };
     const mark = series[series.length - 1].close;
     const result = analyzeShortSetup({ symbol: "ZECUSD", candles15m: series, bid: mark, ask: mark + 0.0002, mark, tick: 0.0001, nowSec: series[series.length - 1].time });
     expect(result.ok).toBe(true);
     expect(result.telemetry.setupType).toBe("breakdown_retest");
+    expect(result.telemetry.takeProfit).toBeCloseTo(deeper, 4);
     expect(result.telemetry.takeProfit).toBeLessThan(level);
     expect(result.telemetry.netRR).toBeGreaterThanOrEqual(2);
   });
