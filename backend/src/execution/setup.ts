@@ -116,18 +116,29 @@ function snap(price: number, tick: number, direction: "up" | "down"): number {
 }
 
 
-function supportWasBroken(lows: { index: number; price: number }[], candles: Candle[], price: number): boolean {
-  const swing = lows.find((s) => s.price === price);
+function latestBreakIndex(candles: Candle[], swing: { index: number; price: number }): number {
+  let breakAt = -1;
+  for (let i = swing.index + 1; i < candles.length - 1; i++) {
+    if (candles[i].close < swing.price) breakAt = i;
+  }
+  return breakAt;
+}
+
+function isRecentConfirmedBreakdown(swing: { index: number; price: number } | undefined, candles: Candle[], mark: number, atr: number): boolean {
   if (!swing) return false;
-  return candles.slice(swing.index + 1).some((c) => c.close < price);
+  if (swing.index < candles.length - 36 || swing.index > candles.length - 4) return false;
+  const breakAt = latestBreakIndex(candles, swing);
+  // An old breach does not keep the level broken after it has been left behind.
+  if (breakAt < 0 || breakAt < candles.length - 16) return false;
+  const reclaimed = candles.slice(breakAt + 1, -1).some((c) => c.close > swing.price) && mark > swing.price + atr * 0.45;
+  return !reclaimed;
 }
 
 function recentlyBrokenSupport(lows: { index: number; price: number }[], candles: Candle[], mark: number, atr: number): number | null {
   const recent = lows.filter((s) => s.index >= candles.length - 36 && s.index <= candles.length - 4);
   for (const swing of [...recent].reverse()) {
-    const brokenAfter = candles.slice(swing.index + 1, -1).some((c) => c.close < swing.price);
     const retesting = mark <= swing.price + atr * 0.45 && mark >= swing.price - atr * 0.4;
-    if (brokenAfter && retesting) return swing.price;
+    if (retesting && isRecentConfirmedBreakdown(swing, candles, mark, atr)) return swing.price;
   }
   return null;
 }
@@ -228,10 +239,11 @@ export function analyzeShortSetup(input: SetupInput): SetupResult {
   if ((stopLoss - entry) / entry > 0.06) return fail({ ...base, atr, support, resistance, setupType, entry, stopLoss }, "STOP_TOO_WIDE");
   const risk = stopLoss - entry;
   const nearestSupport = support;
-  const brokenThrough = nearestSupport !== null && supportWasBroken(lows, candles, nearestSupport);
-  // A deeper target is allowed only when this is a breakdown retest and the nearer support is already broken.
+  const nearestSwing = lows.find((s) => s.price === nearestSupport);
+  const brokenThrough = isRecentConfirmedBreakdown(nearestSwing, candles, mark, atr);
+  // A deeper target requires this setup to be a valid retest of a recent, unreclaimed breakdown.
   const deeperSupport = setupType === "breakdown_retest" && brokenThrough
-    ? supportsBelow.filter((price) => price < nearestSupport! && !supportWasBroken(lows, candles, price)).sort((a, b) => b - a)[0] ?? null
+    ? supportsBelow.filter((price) => price < nearestSupport! && !isRecentConfirmedBreakdown(lows.find((s) => s.price === price), candles, mark, atr)).sort((a, b) => b - a)[0] ?? null
     : null;
   const viableSupport = deeperSupport ?? nearestSupport;
   if (!viableSupport || !(viableSupport < entry)) return fail({ ...base, atr, support, resistance, setupType, entry, stopLoss }, "NO_REALISTIC_SUPPORT");

@@ -168,6 +168,27 @@ describe("fresh structure after an extended move", () => {
     expect(result.telemetry.netRR).toBeGreaterThanOrEqual(2);
   });
 
+  it("does not treat an old breakdown as broken after price recovered above it", () => {
+    const series = declining();
+    const level = series[series.length - 30].close - 0.01;
+    swingLow(series, series.length - 30, level);
+    series[series.length - 26].close = level - 0.02;
+    series[series.length - 26].open = level - 0.005;
+    series[series.length - 26].low = level - 0.025;
+    for (let i = series.length - 24; i < series.length - 1; i++) {
+      series[i].close = Math.max(series[i].close, level + 0.02);
+      series[i].open = series[i].close + 0.002;
+      series[i].low = Math.max(series[i].low, level + 0.01);
+    }
+    swingHigh(series, series.length - 8, series[series.length - 1].close + 0.02);
+    swingHigh(series, series.length - 4, series[series.length - 1].close + 0.008);
+    const mark = series[series.length - 1].close;
+    const result = analyzeShortSetup({ symbol: "ZECUSD", candles15m: series, bid: mark, ask: mark + 0.0002, mark, tick: 0.0001, nowSec: series[series.length - 1].time });
+    expect(result.telemetry.setupType).not.toBe("breakdown_retest");
+    if (result.ok) expect(result.telemetry.takeProfit).toBeGreaterThan(level);
+    else expect(result.reason).not.toBe("QUALIFIED");
+  });
+
   it("rejects a chase that is still at the extended low", () => {
     const series = declining();
     const extreme = Math.min(...series.slice(-8).map((c) => c.low)) - 0.03;
