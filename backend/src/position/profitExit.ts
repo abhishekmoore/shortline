@@ -15,7 +15,7 @@ export function marginRoiPercent(pnl: unknown, margin: unknown): number | null {
 }
 
 export function positionPnl(position: any): number | null {
-  return finite(position?.unrealized_cashflow) ?? finite(position?.unrealized_pnl);
+  return finite(position?.unrealized_cashflow);
 }
 
 export function allocatedMargin(position: any): number | null {
