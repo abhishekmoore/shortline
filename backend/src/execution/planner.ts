@@ -69,19 +69,7 @@ export class TradePlanner {
     }
 
     const tick = parseFloat(product.tick_size || "");
-    if (!context?.candles15m?.length) {
-      return { ok: false, reason: "MARKET_STRUCTURE_DATA_REQUIRED" };
-      const distance = atr > 0 ? atr : entryPrice * 0.015;
-      let stopLoss = entryPrice + distance * 1.5;
-      let takeProfit = entryPrice - distance * 2.5;
-      if (Number.isFinite(tick) && tick > 0) {
-        stopLoss = snapToTick(stopLoss, tick, "up");
-        takeProfit = snapToTick(takeProfit, tick, "down");
-      }
-      if (!(stopLoss > entryPrice) || !(takeProfit > 0 && takeProfit < entryPrice)) return { ok: false, reason: "INVALID_PROTECTIVE_PRICES" };
-      const estimatedRisk = Math.abs(stopLoss - entryPrice) * sized.quantity * contractValue;
-      return { ok: true, plan: { symbol, productId, side: "SHORT", entryPrice, stopLoss, takeProfit, quantity: sized.quantity, leverage: sized.leverage, allocatedMargin: sized.actualMargin, notional: sized.actualNotional, estimatedRisk: Number(estimatedRisk.toFixed(2)), clientOrderId: `sl-${crypto.randomUUID().slice(0, 12)}` } };
-    }
+    if (!context?.candles15m?.length) return { ok: false, reason: "MARKET_STRUCTURE_DATA_REQUIRED" };
     const setup = analyzeShortSetup({
       symbol,
       candles15m: context.candles15m,
