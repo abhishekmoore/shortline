@@ -264,7 +264,7 @@ export class Orchestrator {
             const profitExit = await this.positions.exitIfMarginRoi();
             if (profitExit.exited) {
               this.openPositionCount = 0;
-              recordActivity({ severity: "info", component: "exit", symbol: profitExit.symbol, message: "EXIT — margin ROI reached 5%", details: { roi: profitExit.roi } });
+              recordActivity({ severity: "info", component: "exit", symbol: profitExit.symbol, message: "EXIT — margin ROI reached 2%", details: { roi: profitExit.roi } });
             } else if (profitExit.reason) {
               recordActivity({ severity: "error", component: "exit", symbol: profitExit.symbol, message: "margin ROI exit did not confirm flat — protective orders preserved", details: { roi: profitExit.roi, reason: profitExit.reason } });
             }

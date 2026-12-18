@@ -226,10 +226,9 @@ export function analyzeShortSetup(input: SetupInput): SetupResult {
     support,
     resistance,
     confirmation: `${setupType}; rsi ${rsi?.toFixed(1) ?? "n/a"}`,
-    qualified: netRR >= 2,
-    reason: netRR >= 2 ? "QUALIFIED" : "NET_RR_BELOW_2",
+    qualified: true,
+    reason: "QUALIFIED_FOR_MARGIN_ROI_CHECK",
   };
-  if (netRR < 2) return fail(telemetry, "NET_RR_BELOW_2");
   return { ok: true, telemetry };
 }
 
