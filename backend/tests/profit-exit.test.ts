@@ -13,10 +13,10 @@ describe("SHORTLINE margin ROI exit", () => {
   });
 
   it("exits at exactly 2% and above, and not below", () => {
-    expect(shouldExitOnMarginRoi({ unrealized_pnl: "2", margin: "100" }).exit).toBe(true);
-    expect(shouldExitOnMarginRoi({ unrealized_pnl: "2.01", margin: "100" }).exit).toBe(true);
-    expect(shouldExitOnMarginRoi({ unrealized_pnl: "1.99", margin: "100" }).exit).toBe(false);
-    expect(shouldExitOnMarginRoi({ unrealized_pnl: "-2", margin: "100" }).exit).toBe(false);
+    expect(shouldExitOnMarginRoi({ unrealized_cashflow: "2", margin: "100" }).exit).toBe(true);
+    expect(shouldExitOnMarginRoi({ unrealized_cashflow: "2.01", margin: "100" }).exit).toBe(true);
+    expect(shouldExitOnMarginRoi({ unrealized_cashflow: "1.99", margin: "100" }).exit).toBe(false);
+    expect(shouldExitOnMarginRoi({ unrealized_cashflow: "-2", margin: "100" }).exit).toBe(false);
   });
 
   it("uses the same PNL and margin fields the dashboard already reads", () => {
@@ -28,8 +28,8 @@ describe("SHORTLINE margin ROI exit", () => {
   it("does not exit when PNL or allocated margin is missing or invalid", () => {
     expect(shouldExitOnMarginRoi({ unrealized_pnl: "5" }).exit).toBe(false);
     expect(shouldExitOnMarginRoi({ margin: "100" }).exit).toBe(false);
-    expect(shouldExitOnMarginRoi({ unrealized_pnl: "5", margin: "0" }).exit).toBe(false);
-    expect(shouldExitOnMarginRoi({ unrealized_pnl: "5abc", margin: "100" }).exit).toBe(false);
-    expect(shouldExitOnMarginRoi({ unrealized_pnl: "5", margin: "" }).exit).toBe(false);
+    expect(shouldExitOnMarginRoi({ unrealized_cashflow: "5", margin: "0" }).exit).toBe(false);
+    expect(shouldExitOnMarginRoi({ unrealized_cashflow: "5abc", margin: "100" }).exit).toBe(false);
+    expect(shouldExitOnMarginRoi({ unrealized_cashflow: "5", margin: "" }).exit).toBe(false);
   });
 });
