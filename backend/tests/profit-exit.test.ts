@@ -21,7 +21,8 @@ describe("SHORTLINE margin ROI exit", () => {
 
   it("uses the same PNL and margin fields the dashboard already reads", () => {
     expect(shouldExitOnMarginRoi({ unrealized_cashflow: "6", position_margin: "100" })).toEqual({ exit: true, roi: 6 });
-    expect(shouldExitOnMarginRoi({ unrealized_pnl: "6", margin: "100", unrealized_cashflow: "1" }).roi).toBe(6);
+    expect(shouldExitOnMarginRoi({ unrealized_pnl: "6", unrealized_cashflow: "1", margin: "100" }).roi).toBe(1);
+    expect(shouldExitOnMarginRoi({ unrealized_pnl: "6", margin: "100", unrealized_cashflow: "1" }).roi).toBe(1);
   });
 
   it("does not exit when PNL or allocated margin is missing or invalid", () => {
