@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import Candleguard from "./Candleguard";
+import Intelligence from "./Intelligence";
 
 const NAMES: Record<string, string> = {
   MarketSentiment: "Market Sentiment Intelligence",
@@ -36,7 +37,7 @@ export default function App() {
   const [activitySort, setActivitySort] = useState<"desc" | "asc">("desc");
   const [openEvent, setOpenEvent] = useState("");
   const [activityPage, setActivityPage] = useState(1);
-  const [bot, setBot] = useState<"shortline" | "candleguard">("shortline");
+  const [bot, setBot] = useState<"shortline" | "candleguard" | "intelligence">("shortline");
 
   async function refreshStatus() {
     const res = await fetch("/admin/status", { credentials: "include" });
@@ -177,17 +178,18 @@ export default function App() {
   return (
     <div className="command-shell">
       <header className="px-6 py-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3"><span className="live-dot" /><div><h1 className="text-xl font-semibold tracking-[0.2em]">{bot === "shortline" ? "SHORTLINE" : "CANDLEGUARD"}</h1>
+        <div className="flex items-center gap-3"><span className="live-dot" /><div><h1 className="text-xl font-semibold tracking-[0.2em]">{bot === "intelligence" ? "INTELLIGENCE" : bot === "shortline" ? "SHORTLINE" : "CANDLEGUARD"}</h1>
           <p className="text-xs text-cyan-200/70">LIVE · SHORT · Isolated · Max 1 · 2% · 3x</p></div></div>
         <div className="text-sm text-slate-300 flex gap-4 items-center">
           <span>Exchange: {account?.connected ? "connected" : "unavailable"}</span>
           <span>State: {state}</span>
           <button onClick={() => setBot(bot === "shortline" ? "candleguard" : "shortline")} className="hud-button">{bot === "shortline" ? "BOT #2 CANDLEGUARD" : "BOT #1 SHORTLINE"}</button>
+          <button onClick={() => setBot("intelligence")} className="hud-button">INTELLIGENCE</button>
           <button onClick={logout} className="hud-button">Logout</button>
         </div>
       </header>
 
-      {bot === "candleguard" ? <Candleguard /> : <main className="p-6 space-y-6 max-w-7xl mx-auto">
+      {bot === "intelligence" ? <Intelligence /> : bot === "candleguard" ? <Candleguard /> : <main className="p-6 space-y-6 max-w-7xl mx-auto">
         <section className="grid md:grid-cols-4 gap-4">
           <Card title="Wallet equity" value={money(account?.balance)} />
           <Card title="Available balance" value={money(account?.availableBalance)} />

@@ -11,6 +11,7 @@ export default defineConfig({
       "/admin": "http://localhost:8080",
       "/health": "http://localhost:8080",
       "/candleguard": "http://localhost:8082",
+      "/intelligence": "http://localhost:8083",
     },
   },
 });
