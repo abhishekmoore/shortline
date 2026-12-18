@@ -1,4 +1,4 @@
-export const MARGIN_ROI_EXIT_PERCENT = 2.5;
+export const MARGIN_ROI_EXIT_PERCENT = 2;
 
 function finite(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;
