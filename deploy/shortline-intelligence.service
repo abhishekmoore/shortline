@@ -1,0 +1,14 @@
+[Unit]
+Description=SHORTLINE intelligence (read-only, no orders)
+After=network.target
+
+[Service]
+User=deploy
+WorkingDirectory=/opt/shortline-intelligence/backend
+EnvironmentFile=/opt/shortline-intelligence/backend/.env
+ExecStart=/usr/bin/node dist/intelligence/main.js
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
