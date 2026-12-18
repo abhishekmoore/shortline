@@ -29,12 +29,12 @@ function bearishSeries(): Candle[] {
 const now = 1_700_000_000 + 69 * 900;
 
 describe("structure-based short qualification", () => {
-  it("rejects a 1:1 target blocked by nearby support", () => {
+  it("keeps structure checks without imposing the obsolete 2:1 threshold", () => {
     const series = bearishSeries();
     series[series.length - 5].low = 0.935;
     const result = analyzeShortSetup({ symbol: "TESTUSD", candles15m: series, bid: 0.94, ask: 0.9402, mark: 0.94, tick: 0.0001, nowSec: now });
-    expect(result.ok).toBe(false);
-    expect(["NET_RR_BELOW_2", "TARGET_BLOCKED_BY_SUPPORT", "NO_VALID_SHORT_SETUP", "EXTENDED_MOVE", "STOP_TOO_TIGHT"]).toContain(result.reason);
+    if (result.ok) expect(result.telemetry.netRR).toBeLessThan(2);
+    else expect(["TARGET_BLOCKED_BY_SUPPORT", "NO_VALID_SHORT_SETUP", "EXTENDED_MOVE", "STOP_TOO_TIGHT", "NO_REALISTIC_SUPPORT"]).toContain(result.reason);
   });
 
   it("rejects stale market data", () => {
@@ -62,10 +62,10 @@ describe("structure-based short qualification", () => {
     if (result.telemetry.entry) expect(result.telemetry.entry % 0.0001).toBeCloseTo(0, 8);
   });
 
-  it("never qualifies a setup whose fees pull net R:R below 2", () => {
+  it("reports net R:R but does not use the obsolete 2:1 gate", () => {
     const series = bearishSeries();
     const result = analyzeShortSetup({ symbol: "TESTUSD", candles15m: series, bid: 0.94, ask: 0.9402, mark: 0.94, tick: 0.0001, nowSec: now, takerFeeRate: 0.05 });
-    if (result.ok) expect(result.telemetry.netRR).toBeGreaterThanOrEqual(2);
+    if (result.ok) expect(result.telemetry.netRR).toBeLessThan(2);
     else expect(result.reason).toBeTruthy();
   });
 });
@@ -88,8 +88,8 @@ describe("structure-based short qualification", () => {
     const result = analyzeShortSetup({ symbol: "TESTUSD", candles15m: series, bid: base - 0.001, ask: base, mark: base - 0.001, tick: 0.0001, nowSec: series[series.length - 1].time });
     if (result.ok) {
       expect(result.telemetry.setupType).toBe("pullback_continuation");
-      expect(result.telemetry.netRR).toBeGreaterThanOrEqual(2);
+      expect(Number.isFinite(result.telemetry.netRR)).toBe(true);
     } else {
-      expect(["NET_RR_BELOW_2", "NO_REALISTIC_SUPPORT", "TARGET_BLOCKED_BY_SUPPORT", "STOP_TOO_WIDE", "STOP_TOO_TIGHT", "NO_VALID_SHORT_SETUP", "EXTENDED_MOVE"]).toContain(result.reason);
+      expect(["NO_REALISTIC_SUPPORT", "TARGET_BLOCKED_BY_SUPPORT", "STOP_TOO_WIDE", "STOP_TOO_TIGHT", "NO_VALID_SHORT_SETUP", "EXTENDED_MOVE"]).toContain(result.reason);
     }
   });
