@@ -4,6 +4,7 @@ import { logger } from "../logger.js";
 import { sizePosition } from "./sizing.js";
 import crypto from "crypto";
 import { analyzeShortSetup, Candle, SetupTelemetry } from "./setup.js";
+import { evaluateScalp } from "./scalp.js";
 
 export interface TradePlan {
   symbol: string;
@@ -41,7 +42,7 @@ export class TradePlanner {
     availableBalance: number,
     product?: DeltaProduct | null,
     equity?: number,
-    context?: { candles15m: Candle[]; candles1h?: Candle[]; candles4h?: Candle[]; bid: number; ask: number; mark: number; nowSec: number }
+    context?: { candles15m: Candle[]; candles1m?: Candle[]; candles5m?: Candle[]; candles1h?: Candle[]; candles4h?: Candle[]; bid: number; ask: number; mark: number; nowSec: number; volume24h?: number | null }
   ): Promise<PlanResult> {
     const walletEquity = equity && equity > 0 ? equity : availableBalance;
     if (!product) return { ok: false, reason: "PRODUCT_LOOKUP_FAILED" };
@@ -69,6 +70,30 @@ export class TradePlanner {
     }
 
     const tick = parseFloat(product.tick_size || "");
+    if (context?.candles1m?.length && context?.candles5m?.length) {
+      const scalp = evaluateScalp({
+        symbol,
+        candles1m: context.candles1m,
+        candles5m: context.candles5m,
+        candles15m: context.candles15m,
+        candles1h: context.candles1h,
+        bid: context.bid || entryPrice,
+        ask: context.ask || entryPrice,
+        mark: context.mark || entryPrice,
+        tick: Number.isFinite(tick) && tick > 0 ? tick : 0.0001,
+        nowSec: context.nowSec,
+        volume24h: context.volume24h,
+      });
+      if (!scalp.ok) {
+        logger.warn({ symbol, reason: scalp.reason, telemetry: scalp.telemetry }, "Plan rejected by scalp engine");
+        return { ok: false, reason: scalp.reason };
+      }
+      const stopLoss = scalp.telemetry.stopLoss!;
+      const takeProfit = scalp.telemetry.takeProfit!;
+      const qualifiedEntry = scalp.telemetry.entry || entryPrice;
+      const estimatedRisk = Math.abs(stopLoss - qualifiedEntry) * sized.quantity * contractValue;
+      return { ok: true, plan: { symbol, productId, side: "SHORT", entryPrice: qualifiedEntry, stopLoss, takeProfit, quantity: sized.quantity, leverage: sized.leverage, allocatedMargin: sized.actualMargin, notional: sized.actualNotional, estimatedRisk: Number(estimatedRisk.toFixed(2)), clientOrderId: `sl-${crypto.randomUUID().slice(0, 12)}`, setup: scalp.telemetry as unknown as SetupTelemetry } as TradePlan };
+    }
     if (!context?.candles15m?.length) return { ok: false, reason: "MARKET_STRUCTURE_DATA_REQUIRED" };
     const setup = analyzeShortSetup({
       symbol,

@@ -54,6 +54,7 @@ export class Orchestrator {
   private exposureUncertain = false;
   private lastError: string | null = null;
   private profitExitInProgress = false;
+  private seenSignals = new Set<string>();
   private plannerStatus = { status: "IDLE", activity: "idle", lastResult: null as unknown };
 
   private transitionLock = false;
@@ -429,10 +430,14 @@ export class Orchestrator {
             this.plannerStatus = { status: "RUNNING", activity: `planning ${cand.symbol}`, lastResult: null };
             const product = await this.delta.getProductBySymbol(cand.symbol).catch(() => null);
             const nowSec = Math.floor(Date.now() / 1000);
+            const candles1m = await this.delta.getCandles(cand.symbol, "1m", nowSec - 6 * 60 * 60, nowSec).catch(() => []);
+            const candles5m = await this.delta.getCandles(cand.symbol, "5m", nowSec - 24 * 60 * 60, nowSec).catch(() => []);
             const candles15m = await this.delta.getCandles(cand.symbol, "15m", nowSec - 2 * 24 * 60 * 60, nowSec).catch(() => []);
             const candles1h = await this.delta.getCandles(cand.symbol, "1h", nowSec - 7 * 24 * 60 * 60, nowSec).catch(() => []);
             const ticker = await this.delta.getTicker(cand.symbol).catch(() => ({}));
             const planned = await this.planner.plan(cand.symbol, cand.productId, cand.lastClose, cand.atr, this.availableBalance, product, this.walletEquity || this.availableBalance, {
+              candles1m: Array.isArray(candles1m) ? candles1m.map((c: any) => ({ time: Number(c.time), open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close), volume: Number(c.volume || 0) })) : [],
+              candles5m: Array.isArray(candles5m) ? candles5m.map((c: any) => ({ time: Number(c.time), open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close), volume: Number(c.volume || 0) })) : [],
               candles15m: Array.isArray(candles15m) ? candles15m.map((c: any) => ({ time: Number(c.time), open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close) })) : [],
               candles1h: Array.isArray(candles1h) ? candles1h.map((c: any) => ({ time: Number(c.time), open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close) })) : [],
               bid: Number(ticker?.quotes?.best_bid || ticker?.bid || cand.lastClose),
@@ -442,6 +447,7 @@ export class Orchestrator {
             });
             if (!planned.ok) {
               this.plannerStatus = { status: "COMPLETED", activity: planned.reason, lastResult: null };
+              recordActivity({ severity: "info", component: "missed-opportunity", symbol: cand.symbol, message: planned.reason, details: { scanTime: new Date().toISOString(), reason: planned.reason } });
               const trail = this.lastTrail.find((t) => t.symbol === cand.symbol);
               if (trail) {
                 trail.status = "REJECTED";
