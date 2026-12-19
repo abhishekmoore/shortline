@@ -240,6 +240,33 @@ export class PositionManager {
     }
   }
 
+
+  async exitIfMaxHold(maxSec = 30 * 60): Promise<{ exited: boolean; symbol?: string; heldSec?: number; reason?: string }> {
+    const positions = await this.delta.getPositions();
+    const validated = validatePositions(positions);
+    if (!validated.ok || validated.open === 0) return { exited: false };
+    for (const position of positions as any[]) {
+      const size = positionSize(position);
+      if (size === null || size === 0) continue;
+      const symbol = position.product_symbol || position.symbol;
+      const opened = Date.parse(position.created_at || position.updated_at || "");
+      if (!symbol || !Number.isFinite(opened)) return { exited: false, symbol, reason: "OPEN_TIME_UNKNOWN" };
+      const heldSec = Math.floor((Date.now() - opened) / 1000);
+      if (heldSec < maxSec) continue;
+      const close = await this.emergencyClose(symbol);
+      if (!close.success || close.remaining !== 0) {
+        return { exited: false, symbol, heldSec, reason: close.error || "CLOSE_NOT_CONFIRMED" };
+      }
+      const productId = Number(position.product_id);
+      if (Number.isFinite(productId)) {
+        const cleanup = await this.cancelResidualOrders(productId);
+        if (cleanup.remaining !== 0) logger.warn({ symbol, cleanup }, "Residual protective orders remain after max-hold exit");
+      }
+      return { exited: true, symbol, heldSec };
+    }
+    return { exited: false };
+  }
+
   async exitIfMarginRoi(threshold = MARGIN_ROI_EXIT_PERCENT): Promise<{ exited: boolean; symbol?: string; roi?: number; reason?: string }> {
     const positions = await this.delta.getPositions();
     const validated = validatePositions(positions);

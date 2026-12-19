@@ -14,6 +14,7 @@ export class DatabaseManager {
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("foreign_keys = ON");
     this.initSchema();
+    this.db.exec(`CREATE TABLE IF NOT EXISTS scalp_signals (signal_id TEXT PRIMARY KEY, symbol TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)`);
     logger.info("Database ready");
   }
 
@@ -156,6 +157,16 @@ export class DatabaseManager {
       return true;
     }
     return false;
+  }
+
+  claimSignal(signalId: string, symbol: string): boolean {
+    if (!signalId) return false;
+    try {
+      this.db.prepare(`INSERT INTO scalp_signals (signal_id, symbol) VALUES (?, ?)`).run(signalId, symbol);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   releasePositionLock(reason = "released"): void {
