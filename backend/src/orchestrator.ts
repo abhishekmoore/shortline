@@ -14,6 +14,10 @@ import { recordActivity } from "./activity.js";
 
 export type OperatingState = "STOPPED" | "STARTING" | "RUNNING" | "PAUSING" | "PAUSED" | "STOPPING";
 
+export function shouldRouteToTrap(technicalDecision: string, earlyMomentum: boolean): boolean {
+  return technicalDecision === "SHORT" || earlyMomentum;
+}
+
 export function markPositionLockHeld(trail: any) {
   if (!trail) return trail;
   trail.status = "WAITING";
@@ -403,15 +407,19 @@ export class Orchestrator {
           } else {
             for (const cand of this.lastCandidates.slice(0, 3)) {
             const tech = await this.technical.run(cand) as any;
-            recordActivity({ severity: "info", component: "TechnicalShort", symbol: cand.symbol, message: tech.decision, details: tech });
+            const routeToTrap = shouldRouteToTrap(tech.decision, cand.earlyMomentum === true);
+            recordActivity({ severity: "info", component: "TechnicalShort", symbol: cand.symbol, message: tech.decision, details: { ...tech, earlyMomentum: cand.earlyMomentum === true, routeToTrap } });
             const trail = this.lastTrail.find((t) => t.symbol === cand.symbol);
             if (trail) {
               trail.technical = tech.decision;
-              trail.status = tech.decision === "SHORT" ? "TECHNICAL_SHORT" : "TECHNICAL_WAIT";
+              trail.status = routeToTrap
+                ? (tech.decision === "SHORT" ? "TECHNICAL_SHORT" : "EARLY_MOMENTUM_ROUTED")
+                : "TECHNICAL_WAIT";
               trail.steps.push({ agent: "TechnicalShort", decision: tech.decision, evidence: `ema20 ${cand.ema20} ema50 ${cand.ema50} rsi ${cand.rsi14}`, reason: tech.reason || "technical evaluation", ts: new Date().toISOString() });
-              if (tech.decision !== "SHORT") trail.steps.push({ agent: "pipeline", decision: "WAITING", evidence: "did not proceed", reason: "Technical analyst returned WAIT", ts: new Date().toISOString() });
+              if (!routeToTrap) trail.steps.push({ agent: "pipeline", decision: "WAITING", evidence: "did not proceed", reason: "Technical analyst returned WAIT and candidate was not early momentum", ts: new Date().toISOString() });
+              else if (tech.decision !== "SHORT") trail.steps.push({ agent: "pipeline", decision: "ROUTED", evidence: "early momentum candidate", reason: "Early momentum bypassed the legacy technical filter; TrapAuditor and planner checks still apply", ts: new Date().toISOString() });
             }
-            if (tech.decision !== "SHORT") continue;
+            if (!routeToTrap) continue;
             const trapResult = await this.trap.run(cand) as any;
             if (trapResult.veto) {
               recordActivity({ severity: "warn", component: "TrapAuditor", symbol: cand.symbol, message: "VETO", details: trapResult });
@@ -545,7 +553,7 @@ export class Orchestrator {
               }
             }
             }
-            if (this.trap.status === "IDLE") this.trap.note("WAITING", "no technical SHORT candidate this cycle", "no SHORT setup reached the trap auditor");
+            if (this.trap.status === "IDLE") this.trap.note("WAITING", "no candidate qualified for TrapAuditor this cycle", "no SHORT setup reached the trap auditor");
             if (this.plannerStatus.status === "IDLE") this.plannerStatus = { status: "WAITING", activity: "no plan attempted", lastResult: { reason: "no candidate reached the planner" } };
           }
         }
