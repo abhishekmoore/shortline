@@ -70,6 +70,9 @@ export class TradePlanner {
     }
 
     const tick = parseFloat(product.tick_size || "");
+    if (!context?.candles1m?.length || !context?.candles5m?.length) {
+      return { ok: false, reason: "SCALP_DATA_REQUIRED" };
+    }
     if (context?.candles1m?.length && context?.candles5m?.length) {
       const scalp = evaluateScalp({
         symbol,
@@ -92,66 +95,28 @@ export class TradePlanner {
       const takeProfit = scalp.telemetry.takeProfit!;
       const qualifiedEntry = scalp.telemetry.entry || entryPrice;
       const estimatedRisk = Math.abs(stopLoss - qualifiedEntry) * sized.quantity * contractValue;
+      let fundingRate: number | null = null;
+      try {
+        const ticker = await this.client.getTicker(symbol);
+        const rawFunding = ticker?.funding_rate ?? ticker?.result?.funding_rate;
+        const parsedFunding = Number(rawFunding);
+        if (rawFunding !== undefined && rawFunding !== null && Number.isFinite(parsedFunding)) fundingRate = parsedFunding;
+      } catch (error) {
+        logger.warn({ symbol, error }, "Funding rate lookup failed");
+      }
+      if (fundingRate === null) return { ok: false, reason: "FUNDING_RATE_UNAVAILABLE" };
+      const exitFee = takeProfit * sized.quantity * contractValue * 0.0005;
+      const entryFee = qualifiedEntry * sized.quantity * contractValue * 0.0005;
+      const estimatedSlippage = Math.max(context.ask - context.bid, Number.isFinite(tick) && tick > 0 ? tick : 0.0001) * sized.quantity * contractValue;
+      const adverseFunding = Math.max(0, -fundingRate) * sized.actualNotional;
+      const estimatedNetProfit = (qualifiedEntry - takeProfit) * sized.quantity * contractValue - entryFee - exitFee - estimatedSlippage - adverseFunding;
+      const estimatedMarginRoi = sized.actualMargin > 0 ? estimatedNetProfit / sized.actualMargin * 100 : -Infinity;
+      if (estimatedMarginRoi < 2) {
+        logger.warn({ symbol, estimatedMarginRoi, fundingRate, estimatedNetProfit, allocatedMargin: sized.actualMargin }, "Plan rejected: target cannot deliver 2% net margin ROI");
+        return { ok: false, reason: "NET_MARGIN_ROI_BELOW_2" };
+      }
       return { ok: true, plan: { symbol, productId, side: "SHORT", entryPrice: qualifiedEntry, stopLoss, takeProfit, quantity: sized.quantity, leverage: sized.leverage, allocatedMargin: sized.actualMargin, notional: sized.actualNotional, estimatedRisk: Number(estimatedRisk.toFixed(2)), clientOrderId: `sl-${crypto.randomUUID().slice(0, 12)}`, setup: scalp.telemetry as unknown as SetupTelemetry } as TradePlan };
     }
-    if (!context?.candles15m?.length) return { ok: false, reason: "MARKET_STRUCTURE_DATA_REQUIRED" };
-    const setup = analyzeShortSetup({
-      symbol,
-      candles15m: context.candles15m,
-      candles1h: context.candles1h,
-      candles4h: context.candles4h,
-      bid: context.bid || entryPrice,
-      ask: context.ask || entryPrice,
-      mark: context.mark || entryPrice,
-      tick: Number.isFinite(tick) && tick > 0 ? tick : 0.0001,
-      nowSec: context.nowSec,
-    });
-    if (!setup.ok) {
-      logger.warn({ symbol, reason: setup.reason, telemetry: setup.telemetry }, "Plan rejected by setup qualification");
-      return { ok: false, reason: setup.reason };
-    }
-    const stopLoss = setup.telemetry.stopLoss!;
-    const takeProfit = setup.telemetry.takeProfit!;
-    const qualifiedEntry = setup.telemetry.entry || entryPrice;
-    const estimatedRisk = Math.abs(stopLoss - qualifiedEntry) * sized.quantity * contractValue;
-    let fundingRate: number | null = null;
-    try {
-      const ticker = await this.client.getTicker(symbol);
-      const rawFunding = ticker?.funding_rate ?? ticker?.result?.funding_rate;
-      const parsedFunding = Number(rawFunding);
-      if (rawFunding !== undefined && rawFunding !== null && Number.isFinite(parsedFunding)) fundingRate = parsedFunding;
-    } catch (error) {
-      logger.warn({ symbol, error }, "Funding rate lookup failed");
-    }
-    if (fundingRate === null) return { ok: false, reason: "FUNDING_RATE_UNAVAILABLE" };
-    const exitFee = takeProfit * sized.quantity * contractValue * 0.0005;
-    const entryFee = qualifiedEntry * sized.quantity * contractValue * 0.0005;
-    const estimatedSlippage = Math.max(context.ask - context.bid, Number.isFinite(tick) && tick > 0 ? tick : 0.0001) * sized.quantity * contractValue;
-    const adverseFunding = Math.max(0, -fundingRate) * sized.actualNotional;
-    const estimatedNetProfit = (qualifiedEntry - takeProfit) * sized.quantity * contractValue - entryFee - exitFee - estimatedSlippage - adverseFunding;
-    const estimatedMarginRoi = sized.actualMargin > 0 ? estimatedNetProfit / sized.actualMargin * 100 : -Infinity;
-    if (estimatedMarginRoi < 2) {
-      logger.warn({ symbol, estimatedMarginRoi, fundingRate, estimatedNetProfit, allocatedMargin: sized.actualMargin }, "Plan rejected: target cannot deliver 2% net margin ROI");
-      return { ok: false, reason: "NET_MARGIN_ROI_BELOW_2" };
-    }
-
-    return {
-      ok: true,
-      plan: {
-        symbol,
-        productId,
-        side: "SHORT",
-        entryPrice: qualifiedEntry,
-        stopLoss,
-        takeProfit,
-        quantity: sized.quantity,
-        leverage: sized.leverage,
-        allocatedMargin: sized.actualMargin,
-        notional: sized.actualNotional,
-        estimatedRisk: Number(estimatedRisk.toFixed(2)),
-        clientOrderId: `sl-${crypto.randomUUID().slice(0, 12)}`,
-        setup: { ...setup.telemetry, reason: "QUALIFIED_FOR_2PCT_NET_MARGIN_ROI" },
-      } as TradePlan,
-    };
+    return { ok: false, reason: "SCALP_DATA_REQUIRED" };
   }
 }

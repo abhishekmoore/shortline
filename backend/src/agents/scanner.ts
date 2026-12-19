@@ -1,7 +1,7 @@
 import { BaseAgent } from "./base.js";
 import { DeltaClient } from "../delta/client.js";
 import { ProductDiscovery } from "../delta/discovery.js";
-import { ema, rsi, macd, atr } from "../indicators.js";
+import { ema, rsi, atr } from "../indicators.js";
 import { recordActivity } from "../activity.js";
 
 export class ScannerAgent extends BaseAgent {
@@ -25,9 +25,10 @@ export class ScannerAgent extends BaseAgent {
       this.activity = `evaluating ${p.symbol}`;
       try {
         const now = Math.floor(Date.now() / 1000);
-        const candles = await this.client.getCandles(p.symbol, "15m", now - 2 * 24 * 60 * 60, now);
-        await new Promise((r) => setTimeout(r, 1000));
-        if (!candles || candles.length < 50) {
+        const candles = await this.client.getCandles(p.symbol, "5m", now - 12 * 60 * 60, now);
+        const ticker = await this.client.getTicker(p.symbol).catch(() => ({}));
+        await new Promise((r) => setTimeout(r, 250));
+        if (!candles || candles.length < 20) {
           this.symbolProgress.push({ symbol: p.symbol, outcome: "SKIPPED", reason: "INSUFFICIENT_CANDLES" });
           recordActivity({ severity: "info", component: this.name, symbol: p.symbol, message: "skipped symbol", details: { reason: "INSUFFICIENT_CANDLES" } });
           continue;
@@ -36,15 +37,22 @@ export class ScannerAgent extends BaseAgent {
         const closes = candles.map((c: any) => parseFloat(c.close));
         const highs = candles.map((c: any) => parseFloat(c.high));
         const lows = candles.map((c: any) => parseFloat(c.low));
+        const volumes = candles.map((c: any) => parseFloat(c.volume || "0"));
         const ema20 = ema(closes, 20).at(-1);
-        const ema50 = ema(closes, 50).at(-1);
+        const ema50 = ema(closes, 20).at(-1);
         const rsi14 = rsi(closes, 14).at(-1);
-        macd(closes);
         const atrVal = atr(highs, lows, closes).at(-1);
-        const bearish = ema20 && ema50 && ema20 < ema50 && (rsi14 ?? 50) < 50;
-        const score = bearish ? 70 + (50 - (rsi14 ?? 50)) : 30;
+        const last = closes.at(-1) ?? 0;
+        const prev = closes.at(-4) ?? last;
+        const recentHigh = Math.max(...highs.slice(-12));
+        const drop = recentHigh > 0 ? (recentHigh - last) / recentHigh : 1;
+        const avgVol = volumes.slice(-11, -1).reduce((s: number, v: number) => s + v, 0) / 10;
+        const volExpand = avgVol > 0 ? (volumes.at(-1) || 0) / avgVol : 0;
+        const early = last < prev && drop < 0.012 && volExpand >= 1.1;
+        const score = early ? 60 + Math.min(30, volExpand * 10) + Math.max(0, 12 - drop * 1000) : 20;
+        const volume24h = Number(ticker?.volume ?? ticker?.turnover ?? ticker?.volume_24h ?? ticker?.result?.volume);
 
-        ranked.push({ symbol: p.symbol, productId: p.id, score, ema20, ema50, rsi14, atr: atrVal, lastClose: closes.at(-1) });
+        ranked.push({ symbol: p.symbol, productId: p.id, score, ema20, ema50, rsi14, atr: atrVal, lastClose: last, volume24h: Number.isFinite(volume24h) ? volume24h : null, earlyMomentum: early });
         this.symbolProgress.push({ symbol: p.symbol, outcome: "EVALUATED" });
       } catch (e) {
         const reason = e instanceof Error ? e.message : String(e);

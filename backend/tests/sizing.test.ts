@@ -28,13 +28,13 @@ describe("product contract validation", () => {
   it("accepts a valid contract_value and stays inside the 5% cap", async () => {
     const result = await planner.plan("REDUSD", 1, 0.08, 0.001, 98, valid as any, 98);
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.reason).toBe("MARKET_STRUCTURE_DATA_REQUIRED");
+    if (!result.ok) expect(result.reason).toBe("SCALP_DATA_REQUIRED");
   });
 
   it("accepts a Delta product that has contract_value but no minimum or precision fields", async () => {
     const result = await planner.plan("REDUSD", 1, 0.08, 0.001, 98, { contract_value: "10" } as any, 98);
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.reason).toBe("MARKET_STRUCTURE_DATA_REQUIRED");
+    if (!result.ok) expect(result.reason).toBe("SCALP_DATA_REQUIRED");
   });
 });
   it("$100 equity at 3x allocates $5 margin and $15 notional", () => {

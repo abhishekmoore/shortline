@@ -89,7 +89,7 @@ export function evaluateScalp(input: ScalpInput): ScalpResult {
   const ask = input.ask > 0 ? input.ask : mark;
   const spread = Math.max(0, ask - bid);
   if (spread / mark > 0.003) return { ok: false, reason: "EXCESSIVE_SPREAD", telemetry: blank(input.symbol, "EXCESSIVE_SPREAD") };
-  if (input.volume24h != null && input.volume24h < 1000) return { ok: false, reason: "LOW_LIQUIDITY", telemetry: blank(input.symbol, "LOW_LIQUIDITY") };
+  if (input.volume24h == null || !Number.isFinite(input.volume24h) || input.volume24h < 1000) return { ok: false, reason: "LOW_LIQUIDITY", telemetry: blank(input.symbol, "LOW_LIQUIDITY") };
 
   const h1 = input.candles1h || [];
   if (h1.length >= 50) {
@@ -132,7 +132,8 @@ export function evaluateScalp(input: ScalpInput): ScalpResult {
   const stopLoss = snap(stopBase + Math.max(spread, input.tick * 2), input.tick, "up");
   if (!(stopLoss > entry) || (stopLoss - entry) / entry > 0.03) return { ok: false, reason: "STOP_TOO_WIDE", telemetry: { ...blank(input.symbol, "STOP_TOO_WIDE"), setupType, entry, stopLoss } };
   const target = netProfitTarget(entry, feeRate, spread);
-  const nearestSupport = Math.min(...m5.slice(-20).map((c) => c.low).filter((p) => p < entry));
+  const below = m5.slice(-20).map((c) => c.low).filter((price) => price < entry);
+  const nearestSupport = below.length ? Math.max(...below) : Number.NaN;
   if (Number.isFinite(nearestSupport) && nearestSupport > target.takeProfit) {
     return { ok: false, reason: "TARGET_NOT_ACHIEVABLE", telemetry: { ...blank(input.symbol, "TARGET_NOT_ACHIEVABLE"), setupType, entry, stopLoss, takeProfit: target.takeProfit } };
   }

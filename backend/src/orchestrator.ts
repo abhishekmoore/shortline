@@ -262,6 +262,12 @@ export class Orchestrator {
         if (this.openPositionCount > 0 && !this.profitExitInProgress) {
           this.profitExitInProgress = true;
           try {
+            const holdExit = await this.positions.exitIfMaxHold();
+            if (holdExit.exited) {
+              recordActivity({ severity: "info", component: "exit", symbol: holdExit.symbol, message: "EXIT — maximum holding time reached", details: { heldSec: holdExit.heldSec } });
+            } else if (holdExit.reason) {
+              recordActivity({ severity: "error", component: "exit", symbol: holdExit.symbol, message: "max-hold exit did not confirm flat — protective orders preserved", details: { reason: holdExit.reason } });
+            }
             const profitExit = await this.positions.exitIfMarginRoi();
             if (profitExit.exited) {
               this.openPositionCount = 0;
@@ -444,6 +450,7 @@ export class Orchestrator {
               ask: Number(ticker?.quotes?.best_ask || ticker?.ask || cand.lastClose),
               mark: Number(ticker?.mark_price || cand.lastClose),
               nowSec,
+              volume24h: Number.isFinite(Number(ticker?.volume ?? ticker?.turnover ?? ticker?.volume_24h ?? cand.volume24h)) ? Number(ticker?.volume ?? ticker?.turnover ?? ticker?.volume_24h ?? cand.volume24h) : null,
             });
             if (!planned.ok) {
               this.plannerStatus = { status: "COMPLETED", activity: planned.reason, lastResult: null };
@@ -473,7 +480,7 @@ export class Orchestrator {
               hasValidSL: true,
               hasValidTP: true,
               spreadBps: 20,
-              volume24h: 50000,
+              volume24h: Number(cand.volume24h ?? ticker?.volume ?? 0),
               dataFresh: true,
               productValid: true,
             });
@@ -498,6 +505,12 @@ export class Orchestrator {
                 continue;
               }
               const ownedGeneration = this.db.getPositionLock().generation;
+              const signalId = String((plan.setup as any)?.signalId || "");
+              if (signalId && !this.db.claimSignal(signalId, plan.symbol)) {
+                recordActivity({ severity: "info", component: "execution", symbol: plan.symbol, message: "DUPLICATE_SIGNAL", details: { signalId } });
+                this.db.releaseIfGeneration(ownedGeneration, "duplicate-signal");
+                continue;
+              }
               try {
                 this.executionInProgress = true;
                 const result = await this.execution.executeShort(plan);

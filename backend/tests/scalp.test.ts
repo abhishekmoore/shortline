@@ -25,7 +25,7 @@ describe("early short scalp", () => {
   it("detects the first bearish momentum trigger before an extended decline", () => {
     const { m1, m5 } = momentumFixture();
     const now = m1[m1.length - 1].time;
-    const result = evaluateScalp({ symbol: "ARIAUSD", candles1m: m1, candles5m: m5, bid: m1.at(-1)!.close, ask: m1.at(-1)!.close + 0.0001, mark: m1.at(-1)!.close, tick: 0.0001, nowSec: now });
+    const result = evaluateScalp({ symbol: "ARIAUSD", candles1m: m1, candles5m: m5, bid: m1.at(-1)!.close, ask: m1.at(-1)!.close + 0.0001, mark: m1.at(-1)!.close, tick: 0.0001, nowSec: now, volume24h: 20000 });
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.telemetry.setupType).toBe("early_momentum");
@@ -37,7 +37,7 @@ describe("early short scalp", () => {
     const m5 = bars(30, 1.2, -0.008, 2000);
     const m1 = bars(40, 0.7, -0.002, 2000);
     const now = m1[m1.length - 1].time;
-    const result = evaluateScalp({ symbol: "ARIAUSD", candles1m: m1, candles5m: m5, bid: m1.at(-1)!.close, ask: m1.at(-1)!.close + 0.0001, mark: m1.at(-1)!.close, tick: 0.0001, nowSec: now });
+    const result = evaluateScalp({ symbol: "ARIAUSD", candles1m: m1, candles5m: m5, bid: m1.at(-1)!.close, ask: m1.at(-1)!.close + 0.0001, mark: m1.at(-1)!.close, tick: 0.0001, nowSec: now, volume24h: 20000 });
     expect(result.ok).toBe(false);
     expect(["LATE_ENTRY", "NO_FIRST_TRIGGER", "SIDEWAYS"]).toContain(result.reason);
   });
@@ -45,7 +45,7 @@ describe("early short scalp", () => {
   it("rejects a sideways market", () => {
     const flat = bars(30, 1, 0, 1000, false).map((c) => ({ ...c, high: 1.0002, low: 0.9998, close: 1, open: 1 }));
     const now = flat[flat.length - 1].time;
-    const result = evaluateScalp({ symbol: "FLATUSD", candles1m: flat, candles5m: flat, bid: 1, ask: 1.0001, mark: 1, tick: 0.0001, nowSec: now });
+    const result = evaluateScalp({ symbol: "FLATUSD", candles1m: flat, candles5m: flat, bid: 1, ask: 1.0001, mark: 1, tick: 0.0001, nowSec: now, volume24h: 20000 });
     expect(result.ok).toBe(false);
     expect(result.reason).toBe("SIDEWAYS");
   });
@@ -53,7 +53,7 @@ describe("early short scalp", () => {
   it("rejects excessive spread and thin volume", () => {
     const { m1, m5 } = momentumFixture();
     const now = m1[m1.length - 1].time;
-    const wide = evaluateScalp({ symbol: "ARIAUSD", candles1m: m1, candles5m: m5, bid: 1, ask: 1.01, mark: 1, tick: 0.0001, nowSec: now });
+    const wide = evaluateScalp({ symbol: "ARIAUSD", candles1m: m1, candles5m: m5, bid: 1, ask: 1.01, mark: 1, tick: 0.0001, nowSec: now, volume24h: 20000 });
     expect(wide.reason).toBe("EXCESSIVE_SPREAD");
     const thin = evaluateScalp({ symbol: "ARIAUSD", candles1m: m1, candles5m: m5, bid: m1.at(-1)!.close, ask: m1.at(-1)!.close + 0.0001, mark: m1.at(-1)!.close, tick: 0.0001, nowSec: now, volume24h: 10 });
     expect(thin.reason).toBe("LOW_LIQUIDITY");
@@ -67,7 +67,7 @@ describe("early short scalp", () => {
     expect(target.takeProfit).toBeLessThan(entry * 0.98);
     const { m1, m5 } = momentumFixture();
     m5[m5.length - 1].low = m1.at(-1)!.close * 0.995;
-    const result = evaluateScalp({ symbol: "ARIAUSD", candles1m: m1, candles5m: m5, bid: m1.at(-1)!.close, ask: m1.at(-1)!.close + 0.0001, mark: m1.at(-1)!.close, tick: 0.0001, nowSec: m1.at(-1)!.time });
+    const result = evaluateScalp({ symbol: "ARIAUSD", candles1m: m1, candles5m: m5, bid: m1.at(-1)!.close, ask: m1.at(-1)!.close + 0.0001, mark: m1.at(-1)!.close, tick: 0.0001, nowSec: m1.at(-1)!.time, volume24h: 20000 });
     if (!result.ok) expect(["TARGET_NOT_ACHIEVABLE", "NO_FIRST_TRIGGER", "STOP_TOO_WIDE"]).toContain(result.reason);
   });
 
@@ -81,8 +81,33 @@ describe("early short scalp", () => {
   it("uses a stable signal id so the same trigger is not a new signal", () => {
     const { m1, m5 } = momentumFixture();
     const now = m1[m1.length - 1].time;
-    const a = evaluateScalp({ symbol: "ARIAUSD", candles1m: m1, candles5m: m5, bid: m1.at(-1)!.close, ask: m1.at(-1)!.close + 0.0001, mark: m1.at(-1)!.close, tick: 0.0001, nowSec: now });
-    const b = evaluateScalp({ symbol: "ARIAUSD", candles1m: m1, candles5m: m5, bid: m1.at(-1)!.close, ask: m1.at(-1)!.close + 0.0001, mark: m1.at(-1)!.close, tick: 0.0001, nowSec: now });
+    const a = evaluateScalp({ symbol: "ARIAUSD", candles1m: m1, candles5m: m5, bid: m1.at(-1)!.close, ask: m1.at(-1)!.close + 0.0001, mark: m1.at(-1)!.close, tick: 0.0001, nowSec: now, volume24h: 20000 });
+    const b = evaluateScalp({ symbol: "ARIAUSD", candles1m: m1, candles5m: m5, bid: m1.at(-1)!.close, ask: m1.at(-1)!.close + 0.0001, mark: m1.at(-1)!.close, tick: 0.0001, nowSec: now, volume24h: 20000 });
     if (a.ok && b.ok) expect(a.telemetry.signalId).toBe(b.telemetry.signalId);
+  });
+});
+
+import { DatabaseManager } from "../src/db/schema.js";
+
+describe("scalp production gates", () => {
+  it("uses the closest support below entry, not the farthest low", () => {
+    const { m1, m5 } = momentumFixture();
+    const entry = m1.at(-1)!.close;
+    m5[m5.length - 5].low = entry * 0.995;
+    m5[m5.length - 8].low = entry * 0.90;
+    const result = evaluateScalp({ symbol: "ARIAUSD", candles1m: m1, candles5m: m5, bid: entry, ask: entry + 0.0001, mark: entry, tick: 0.0001, nowSec: m1.at(-1)!.time, volume24h: 20000 });
+    if (!result.ok) expect(result.reason).toBe("TARGET_NOT_ACHIEVABLE");
+  });
+
+  it("rejects when 24h volume is missing", () => {
+    const { m1, m5 } = momentumFixture();
+    const result = evaluateScalp({ symbol: "ARIAUSD", candles1m: m1, candles5m: m5, bid: m1.at(-1)!.close, ask: m1.at(-1)!.close + 0.0001, mark: m1.at(-1)!.close, tick: 0.0001, nowSec: m1.at(-1)!.time });
+    expect(result.reason).toBe("LOW_LIQUIDITY");
+  });
+
+  it("suppresses a duplicate signal id", () => {
+    const db = new DatabaseManager(":memory:");
+    expect(db.claimSignal("ARIAUSD:early_momentum:1", "ARIAUSD")).toBe(true);
+    expect(db.claimSignal("ARIAUSD:early_momentum:1", "ARIAUSD")).toBe(false);
   });
 });
