@@ -4,6 +4,10 @@ import { ProductDiscovery } from "../delta/discovery.js";
 import { ema, rsi, atr } from "../indicators.js";
 import { recordActivity } from "../activity.js";
 
+export function scannerEmaValues(closes: number[]) {
+  return { ema20: ema(closes, 20).at(-1), ema50: ema(closes, 50).at(-1) };
+}
+
 export class ScannerAgent extends BaseAgent {
   name = "MarketScanner";
   private discovery: ProductDiscovery;
@@ -38,8 +42,7 @@ export class ScannerAgent extends BaseAgent {
         const highs = candles.map((c: any) => parseFloat(c.high));
         const lows = candles.map((c: any) => parseFloat(c.low));
         const volumes = candles.map((c: any) => parseFloat(c.volume || "0"));
-        const ema20 = ema(closes, 20).at(-1);
-        const ema50 = ema(closes, 50).at(-1);
+        const { ema20, ema50 } = scannerEmaValues(closes);
         const rsi14 = rsi(closes, 14).at(-1);
         const atrVal = atr(highs, lows, closes).at(-1);
         const last = closes.at(-1) ?? 0;
