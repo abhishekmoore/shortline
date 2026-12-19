@@ -28,7 +28,7 @@ export class ScannerAgent extends BaseAgent {
         const candles = await this.client.getCandles(p.symbol, "5m", now - 12 * 60 * 60, now);
         const ticker = await this.client.getTicker(p.symbol).catch(() => ({}));
         await new Promise((r) => setTimeout(r, 250));
-        if (!candles || candles.length < 20) {
+        if (!candles || candles.length < 50) {
           this.symbolProgress.push({ symbol: p.symbol, outcome: "SKIPPED", reason: "INSUFFICIENT_CANDLES" });
           recordActivity({ severity: "info", component: this.name, symbol: p.symbol, message: "skipped symbol", details: { reason: "INSUFFICIENT_CANDLES" } });
           continue;
@@ -39,7 +39,7 @@ export class ScannerAgent extends BaseAgent {
         const lows = candles.map((c: any) => parseFloat(c.low));
         const volumes = candles.map((c: any) => parseFloat(c.volume || "0"));
         const ema20 = ema(closes, 20).at(-1);
-        const ema50 = ema(closes, 20).at(-1);
+        const ema50 = ema(closes, 50).at(-1);
         const rsi14 = rsi(closes, 14).at(-1);
         const atrVal = atr(highs, lows, closes).at(-1);
         const last = closes.at(-1) ?? 0;
