@@ -484,6 +484,8 @@ export class Orchestrator {
               leverage: plan.leverage,
               allocatedMargin: plan.allocatedMargin,
               availableBalance: this.availableBalance,
+              equity: this.walletEquity || this.availableBalance,
+              estimatedRisk: plan.estimatedRisk,
               openPositionCount: this.openPositionCount,
               hasValidSL: true,
               hasValidTP: true,
