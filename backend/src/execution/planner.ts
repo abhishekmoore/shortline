@@ -24,6 +24,13 @@ export interface TradePlan {
 
 export type PlanResult = { ok: true; plan: TradePlan } | { ok: false; reason: string };
 
+export function snapToTick(price: number, tick: number, direction: "up" | "down"): number {
+  if (!Number.isFinite(price) || !Number.isFinite(tick) || tick <= 0) return price;
+  const steps = direction === "up" ? Math.ceil(price / tick - 1e-12) : Math.floor(price / tick + 1e-12);
+  const decimals = Math.min(12, (tick.toString().split(".")[1] || "").length);
+  return Number((steps * tick).toFixed(decimals));
+}
+
 export class TradePlanner {
   constructor(private client: DeltaClient) {}
 
