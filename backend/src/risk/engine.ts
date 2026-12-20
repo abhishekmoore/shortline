@@ -13,6 +13,8 @@ export interface TradeCandidate {
   leverage: number;
   allocatedMargin: number;
   availableBalance: number;
+  equity: number;
+  estimatedRisk: number;
   openPositionCount: number;
   hasValidSL: boolean;
   hasValidTP: boolean;
@@ -33,6 +35,11 @@ export class RiskEngine {
 
     const maxMargin = c.availableBalance * config.MAX_MARGIN_FRACTION;
     if (c.allocatedMargin > maxMargin + 1e-6) reasons.push("MARGIN_ALLOCATION_EXCEEDED");
+    if (!(c.equity > 0) || !Number.isFinite(c.estimatedRisk) || c.estimatedRisk <= 0) {
+      reasons.push("INVALID_RISK_ESTIMATE");
+    } else if (c.estimatedRisk > c.equity * config.MAX_RISK_PER_TRADE_FRACTION + 1e-8) {
+      reasons.push("PER_TRADE_RISK_LIMIT_EXCEEDED");
+    }
 
     if (!c.hasValidSL || !c.hasValidTP) reasons.push("INVALID_PROTECTIVE_LEVELS");
     if (c.spreadBps > 50) reasons.push("SPREAD_TOO_WIDE");
