@@ -105,6 +105,10 @@ export function evaluateScalp(input: ScalpInput): ScalpResult {
     return { ok: false, reason: "INSUFFICIENT_CLOSED_SCALP_DATA", telemetry: blank(input.symbol, "INSUFFICIENT_CLOSED_SCALP_DATA") };
   }
   const last1 = last(m1)!;
+  const last5 = last(m5)!;
+  if (input.nowSec - (last5.time + 300) > 600) {
+    return { ok: false, reason: "STALE_5M_STRUCTURE", telemetry: blank(input.symbol, "STALE_5M_STRUCTURE") };
+  }
   if (input.nowSec - (last1.time + 60) > 120) {
     return { ok: false, reason: "STALE_MARKET_DATA", telemetry: blank(input.symbol, "STALE_MARKET_DATA") };
   }
