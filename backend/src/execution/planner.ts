@@ -3,7 +3,7 @@ import { config } from "../config.js";
 import { logger } from "../logger.js";
 import { sizePosition } from "./sizing.js";
 import crypto from "crypto";
-import { analyzeShortSetup, Candle, SetupTelemetry } from "./setup.js";
+import type { Candle, SetupTelemetry } from "./setup.js";
 import { evaluateScalp } from "./scalp.js";
 
 export interface TradePlan {
@@ -24,13 +24,6 @@ export interface TradePlan {
 
 export type PlanResult = { ok: true; plan: TradePlan } | { ok: false; reason: string };
 
-export function snapToTick(price: number, tick: number, direction: "up" | "down"): number {
-  if (!Number.isFinite(price) || !Number.isFinite(tick) || tick <= 0) return price;
-  const steps = direction === "up" ? Math.ceil(price / tick - 1e-12) : Math.floor(price / tick + 1e-12);
-  const decimals = Math.min(12, (tick.toString().split(".")[1] || "").length);
-  return Number((steps * tick).toFixed(decimals));
-}
-
 export class TradePlanner {
   constructor(private client: DeltaClient) {}
 
@@ -38,85 +31,119 @@ export class TradePlanner {
     symbol: string,
     productId: number,
     entryPrice: number,
-    atr: number,
+    _atr: number,
     availableBalance: number,
     product?: DeltaProduct | null,
     equity?: number,
-    context?: { candles15m: Candle[]; candles1m?: Candle[]; candles5m?: Candle[]; candles1h?: Candle[]; candles4h?: Candle[]; bid: number; ask: number; mark: number; nowSec: number; volume24h?: number | null }
+    context?: {
+      candles15m: Candle[];
+      candles1m?: Candle[];
+      candles5m?: Candle[];
+      candles1h?: Candle[];
+      bid: number;
+      ask: number;
+      mark: number;
+      nowSec: number;
+      volume24h?: number | null;
+    },
   ): Promise<PlanResult> {
     const walletEquity = equity && equity > 0 ? equity : availableBalance;
     if (!product) return { ok: false, reason: "PRODUCT_LOOKUP_FAILED" };
-    const contractValue = parseFloat(product.contract_value || "");
+    const contractValue = Number(product.contract_value);
     if (!Number.isFinite(contractValue) || contractValue <= 0) return { ok: false, reason: "INVALID_CONTRACT_VALUE" };
-    const minRaw = product.minimum_order_size;
-    const minSize = minRaw == null || minRaw === "" ? 1 : parseFloat(minRaw);
+    const minSize = product.minimum_order_size == null || product.minimum_order_size === "" ? 1 : Number(product.minimum_order_size);
     if (!Number.isFinite(minSize) || minSize <= 0) return { ok: false, reason: "INVALID_MINIMUM_ORDER_SIZE" };
-    const precisionRaw = product.quantity_precision;
-    const quantityPrecision = precisionRaw == null ? 0 : precisionRaw;
+    const quantityPrecision = product.quantity_precision ?? 0;
     if (!Number.isInteger(quantityPrecision) || quantityPrecision < 0) return { ok: false, reason: "INVALID_QUANTITY_PRECISION" };
+    const tick = Number(product.tick_size);
+    if (!Number.isFinite(tick) || tick <= 0) return { ok: false, reason: "INVALID_TICK_SIZE" };
+    if (!context?.candles1m?.length || !context?.candles5m?.length) return { ok: false, reason: "SCALP_DATA_REQUIRED" };
+
+    const scalp = evaluateScalp({
+      symbol,
+      candles1m: context.candles1m,
+      candles5m: context.candles5m,
+      candles15m: context.candles15m,
+      candles1h: context.candles1h,
+      bid: context.bid,
+      ask: context.ask,
+      mark: context.mark,
+      tick,
+      nowSec: context.nowSec,
+      feeRate: config.ESTIMATED_TAKER_FEE_RATE,
+      slippageRate: config.ESTIMATED_SLIPPAGE_RATE,
+      minNetProfitPct: config.SCALP_MIN_NET_PROFIT_PCT,
+      volume24h: context.volume24h,
+    });
+    if (!scalp.ok) {
+      logger.warn({ symbol, reason: scalp.reason, telemetry: scalp.telemetry }, "Plan rejected by scalp engine");
+      return { ok: false, reason: scalp.reason };
+    }
+
+    const qualifiedEntry = scalp.telemetry.entry!;
+    const stopLoss = scalp.telemetry.stopLoss!;
+    const takeProfit = scalp.telemetry.takeProfit!;
+    let fundingRate: number;
+    try {
+      const ticker = await this.client.getTicker(symbol);
+      const rawFunding = ticker?.funding_rate ?? ticker?.result?.funding_rate;
+      fundingRate = Number(rawFunding);
+      if (rawFunding == null || !Number.isFinite(fundingRate)) throw new Error("FUNDING_RATE_UNAVAILABLE");
+    } catch (error) {
+      logger.warn({ symbol, error }, "Funding rate lookup failed");
+      return { ok: false, reason: "FUNDING_RATE_UNAVAILABLE" };
+    }
+
+    // Negative funding is adverse to a short. Reserve one full funding interval conservatively.
+    const adverseFundingPerContract = Math.max(0, -fundingRate) * qualifiedEntry * contractValue;
     const sized = sizePosition({
       equity: walletEquity,
       available: availableBalance,
-      entryPrice,
+      entryPrice: qualifiedEntry,
+      stopLoss,
       leverage: Math.min(config.DEFAULT_LEVERAGE, product.max_leverage ?? config.MAX_LEVERAGE),
       marginFraction: config.MAX_MARGIN_FRACTION,
+      riskFraction: config.MAX_RISK_PER_TRADE_FRACTION,
       contractValue,
       minSize,
       quantityPrecision,
+      feeRate: config.ESTIMATED_TAKER_FEE_RATE,
+      slippageRate: config.ESTIMATED_SLIPPAGE_RATE,
+      extraCostPerContract: adverseFundingPerContract,
     });
     if (!sized.ok) {
-      logger.warn({ symbol, reason: sized.reason, contractValue }, "Plan rejected by allocation cap");
-      return { ok: false, reason: sized.reason || "ALLOCATION_REJECTED" };
+      logger.warn({ symbol, reason: sized.reason, contractValue, riskBudget: walletEquity * config.MAX_RISK_PER_TRADE_FRACTION }, "Plan rejected by risk-based sizing");
+      return { ok: false, reason: sized.reason || "RISK_SIZING_REJECTED" };
     }
 
-    const tick = parseFloat(product.tick_size || "");
-    if (!context?.candles1m?.length || !context?.candles5m?.length) {
-      return { ok: false, reason: "SCALP_DATA_REQUIRED" };
+    const grossReward = (qualifiedEntry - takeProfit) * sized.quantity * contractValue;
+    const entryFee = qualifiedEntry * sized.quantity * contractValue * config.ESTIMATED_TAKER_FEE_RATE;
+    const exitFee = takeProfit * sized.quantity * contractValue * config.ESTIMATED_TAKER_FEE_RATE;
+    const slippage = (qualifiedEntry + takeProfit) * sized.quantity * contractValue * config.ESTIMATED_SLIPPAGE_RATE;
+    const adverseFunding = adverseFundingPerContract * sized.quantity;
+    const estimatedNetProfit = grossReward - entryFee - exitFee - slippage - adverseFunding;
+    const minimumNetProfit = sized.actualNotional * config.SCALP_MIN_NET_PROFIT_PCT;
+    if (!Number.isFinite(estimatedNetProfit) || estimatedNetProfit < minimumNetProfit) {
+      return { ok: false, reason: "NET_EXPECTANCY_BELOW_MINIMUM" };
     }
-    if (context?.candles1m?.length && context?.candles5m?.length) {
-      const scalp = evaluateScalp({
+
+    return {
+      ok: true,
+      plan: {
         symbol,
-        candles1m: context.candles1m,
-        candles5m: context.candles5m,
-        candles15m: context.candles15m,
-        candles1h: context.candles1h,
-        bid: context.bid || entryPrice,
-        ask: context.ask || entryPrice,
-        mark: context.mark || entryPrice,
-        tick: Number.isFinite(tick) && tick > 0 ? tick : 0.0001,
-        nowSec: context.nowSec,
-        volume24h: context.volume24h,
-      });
-      if (!scalp.ok) {
-        logger.warn({ symbol, reason: scalp.reason, telemetry: scalp.telemetry }, "Plan rejected by scalp engine");
-        return { ok: false, reason: scalp.reason };
-      }
-      const stopLoss = scalp.telemetry.stopLoss!;
-      const takeProfit = scalp.telemetry.takeProfit!;
-      const qualifiedEntry = scalp.telemetry.entry || entryPrice;
-      const estimatedRisk = Math.abs(stopLoss - qualifiedEntry) * sized.quantity * contractValue;
-      let fundingRate: number | null = null;
-      try {
-        const ticker = await this.client.getTicker(symbol);
-        const rawFunding = ticker?.funding_rate ?? ticker?.result?.funding_rate;
-        const parsedFunding = Number(rawFunding);
-        if (rawFunding !== undefined && rawFunding !== null && Number.isFinite(parsedFunding)) fundingRate = parsedFunding;
-      } catch (error) {
-        logger.warn({ symbol, error }, "Funding rate lookup failed");
-      }
-      if (fundingRate === null) return { ok: false, reason: "FUNDING_RATE_UNAVAILABLE" };
-      const exitFee = takeProfit * sized.quantity * contractValue * 0.0005;
-      const entryFee = qualifiedEntry * sized.quantity * contractValue * 0.0005;
-      const estimatedSlippage = Math.max(context.ask - context.bid, Number.isFinite(tick) && tick > 0 ? tick : 0.0001) * sized.quantity * contractValue;
-      const adverseFunding = Math.max(0, -fundingRate) * sized.actualNotional;
-      const estimatedNetProfit = (qualifiedEntry - takeProfit) * sized.quantity * contractValue - entryFee - exitFee - estimatedSlippage - adverseFunding;
-      const estimatedMarginRoi = sized.actualMargin > 0 ? estimatedNetProfit / sized.actualMargin * 100 : -Infinity;
-      if (estimatedMarginRoi < 2) {
-        logger.warn({ symbol, estimatedMarginRoi, fundingRate, estimatedNetProfit, allocatedMargin: sized.actualMargin }, "Plan rejected: target cannot deliver 2% net margin ROI");
-        return { ok: false, reason: "NET_MARGIN_ROI_BELOW_2" };
-      }
-      return { ok: true, plan: { symbol, productId, side: "SHORT", entryPrice: qualifiedEntry, stopLoss, takeProfit, quantity: sized.quantity, leverage: sized.leverage, allocatedMargin: sized.actualMargin, notional: sized.actualNotional, estimatedRisk: Number(estimatedRisk.toFixed(2)), clientOrderId: `sl-${crypto.randomUUID().slice(0, 12)}`, setup: scalp.telemetry as unknown as SetupTelemetry } as TradePlan };
-    }
-    return { ok: false, reason: "SCALP_DATA_REQUIRED" };
+        productId,
+        side: "SHORT",
+        entryPrice: qualifiedEntry,
+        stopLoss,
+        takeProfit,
+        quantity: sized.quantity,
+        leverage: sized.leverage,
+        allocatedMargin: sized.actualMargin,
+        notional: sized.actualNotional,
+        estimatedRisk: sized.estimatedRisk,
+        clientOrderId: `sl-${crypto.randomUUID().slice(0, 12)}`,
+        setup: scalp.telemetry as unknown as SetupTelemetry,
+      },
+    };
   }
 }
