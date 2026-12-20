@@ -18,11 +18,11 @@ function bars(n: number, start: number, step: number, interval: number, volume =
 function momentumFixture() {
   const start = 1_900_000_000;
   const m5 = bars(30, 1.05, -0.0002, 300, 2000);
-  const m1Start = m5.at(-1)!.time + 300;
-  const m1 = bars(40, m5.at(-1)!.close, -0.00015, 60, 2500);
-  for (let i = 0; i < m1.length; i++) m1[i].time = m1Start - (m1.length - i) * 60;
+  const now = start + 30 * 300;
+  const m1 = bars(40, m5.at(-1)!.close, -0.000015, 60, 2500);
+  for (let i = 0; i < m1.length; i++) m1[i].time = now - (m1.length - i) * 60;
   m1.at(-1)!.volume = 4000;
-  return { m1, m5, now: m1.at(-1)!.time + 60, start };
+  return { m1, m5, now, start };
 }
 
 describe("5-minute short scalp", () => {
@@ -94,6 +94,7 @@ describe("5-minute short scalp", () => {
   it("rejects strong bullish 15m/1h regimes", () => {
     const { m1, m5, now } = momentumFixture();
     const bullish = bars(60, 0.8, 0.001, 900, 1000, false);
+    for (let i = 0; i < bullish.length; i++) bullish[i].time = now - (bullish.length - i) * 900;
     const result = evaluateScalp({
       symbol: "ARIAUSD", candles1m: m1, candles5m: m5, candles15m: bullish,
       bid: m1.at(-1)!.close, ask: m1.at(-1)!.close + 0.0001,
