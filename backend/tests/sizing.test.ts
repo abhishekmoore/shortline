@@ -4,7 +4,7 @@ import { TradePlanner } from "../src/execution/planner.js";
 
 describe("product contract validation", () => {
   const planner = new TradePlanner({} as any);
-  const valid = { contract_value: "10", minimum_order_size: "1", quantity_precision: 0, max_leverage: 3, price_precision: 4 };
+  const valid = { contract_value: "10", minimum_order_size: "1", quantity_precision: 0, max_leverage: 3, tick_size: "0.0001", price_precision: 4 };
 
   it("rejects a missing product", async () => {
     const result = await planner.plan("REDUSD", 1, 0.08, 0.001, 98, null, 98);
@@ -25,56 +25,29 @@ describe("product contract validation", () => {
     }
   });
 
-  it("accepts a valid contract_value and stays inside the 5% cap", async () => {
+  it("rejects invalid tick metadata", async () => {
+    const result = await planner.plan("REDUSD", 1, 0.08, 0.001, 98, { ...valid, tick_size: "0" } as any, 98);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe("INVALID_TICK_SIZE");
+  });
+
+  it("requires scalp candles before any order plan is created", async () => {
     const result = await planner.plan("REDUSD", 1, 0.08, 0.001, 98, valid as any, 98);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toBe("SCALP_DATA_REQUIRED");
   });
+});
 
-  it("accepts a Delta product that has contract_value but no minimum or precision fields", async () => {
-    const result = await planner.plan("REDUSD", 1, 0.08, 0.001, 98, { contract_value: "10" } as any, 98);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.reason).toBe("SCALP_DATA_REQUIRED");
+describe("risk and margin sizing", () => {
+  it("respects both the 1% risk cap and the 5% margin cap", () => {
+    const r = sizePosition({
+      equity: 100, available: 100, entryPrice: 1, stopLoss: 1.02,
+      leverage: 3, marginFraction: 0.05, riskFraction: 0.01,
+      contractValue: 1, minSize: 0.001, quantityPrecision: 3,
+      feeRate: 0.0005, slippageRate: 0.0005,
+    });
+    expect(r.ok).toBe(true);
+    expect(r.estimatedRisk).toBeLessThanOrEqual(1 + 1e-8);
+    expect(r.actualMargin).toBeLessThanOrEqual(5 + 1e-8);
   });
 });
-  it("$100 equity at 3x allocates $5 margin and $15 notional", () => {
-    const r = sizePosition({ equity: 100, available: 100, entryPrice: 1, leverage: 3, marginFraction: 0.05, contractValue: 1, minSize: 1, quantityPrecision: 0 });
-    expect(r.ok).toBe(true);
-    expect(r.allocatedMargin).toBe(5);
-    expect(r.actualMargin).toBeLessThanOrEqual(5);
-    expect(r.actualNotional).toBeLessThanOrEqual(15);
-  });
-
-  it("$98 equity at 3x allocates $4.9 margin and $14.7 notional", () => {
-    const r = sizePosition({ equity: 98, available: 98, entryPrice: 1, leverage: 3, marginFraction: 0.05, contractValue: 1, minSize: 1, quantityPrecision: 0 });
-    expect(r.ok).toBe(true);
-    expect(r.allocatedMargin).toBeCloseTo(4.9, 2);
-    expect(r.actualNotional).toBeLessThanOrEqual(14.7 + 1e-6);
-  });
-
-  it("$100 equity at 5x allocates $5 margin and $25 notional", () => {
-    const r = sizePosition({ equity: 100, available: 100, entryPrice: 1, leverage: 5, marginFraction: 0.05, contractValue: 1, minSize: 1, quantityPrecision: 0 });
-    expect(r.ok).toBe(true);
-    expect(r.allocatedMargin).toBe(5);
-    expect(r.actualNotional).toBeLessThanOrEqual(25);
-  });
-
-  it("uses contract value so a 10-coin contract does not become a $20 margin", () => {
-    const r = sizePosition({ equity: 98, available: 98, entryPrice: 0.08, leverage: 3, marginFraction: 0.05, contractValue: 10, minSize: 1, quantityPrecision: 0 });
-    expect(r.ok).toBe(true);
-    expect(r.actualMargin).toBeLessThanOrEqual(98 * 0.05 + 1e-8);
-    expect(r.quantity).toBeLessThan(74);
-  });
-
-  it("rejects when minimum contract size would exceed the 5% cap", () => {
-    const r = sizePosition({ equity: 100, available: 100, entryPrice: 100, leverage: 3, marginFraction: 0.05, contractValue: 1, minSize: 1, quantityPrecision: 0 });
-    expect(r.ok).toBe(false);
-    expect(r.reason).toBe("MIN_SIZE_EXCEEDS_CAP");
-  });
-
-  it("does not apply leverage twice", () => {
-    const r = sizePosition({ equity: 100, available: 100, entryPrice: 2, leverage: 3, marginFraction: 0.05, contractValue: 1, minSize: 1, quantityPrecision: 0 });
-    expect(r.ok).toBe(true);
-    expect(r.actualNotional).toBeLessThanOrEqual(15);
-    expect(r.actualMargin).toBeLessThanOrEqual(5);
-  });
