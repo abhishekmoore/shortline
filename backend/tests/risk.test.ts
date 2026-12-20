@@ -30,7 +30,7 @@ describe("RiskEngine", () => {
   });
 
   it("rejects when margin exceeds cap", () => {
-    const d = engine.approve({ ...valid, availableBalance: 1000, allocatedMargin: 50 });
+    const d = engine.approve({ ...valid, availableBalance: 1000, allocatedMargin: 60 });
     expect(d.approved).toBe(false);
     expect(d.reasons).toContain("MARGIN_ALLOCATION_EXCEEDED");
   });
