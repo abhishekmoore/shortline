@@ -25,7 +25,7 @@ Independent multi-agent Delta Exchange India scalping service. This initial bran
 cd /opt/delta-scalper-ai
 cp .env.example .env
 # Keep TRADING_MODE=SHADOW and LIVE_ORDERS_ENABLED=false
-npm ci
+npm install
 npm run build
 npm start
 ```
