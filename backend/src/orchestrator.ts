@@ -405,7 +405,7 @@ export class Orchestrator {
             }
             recordActivity({ severity: "warn", component: "orchestrator", message: "entry pipeline skipped", details: { reason: gate, candidates: this.lastCandidates.length } });
           } else {
-            for (const cand of this.lastCandidates.slice(0, 3)) {
+            for (const cand of this.lastCandidates.slice(0, 8)) {
             const tech = await this.technical.run(cand) as any;
             const routeToTrap = shouldRouteToTrap(tech.decision, cand.earlyMomentum === true);
             recordActivity({ severity: "info", component: "TechnicalShort", symbol: cand.symbol, message: tech.decision, details: { ...tech, earlyMomentum: cand.earlyMomentum === true, routeToTrap } });
