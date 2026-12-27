@@ -23,7 +23,7 @@ export interface ScalpInput {
 
 export interface ScalpTelemetry {
   symbol: string;
-  setupType: "early_momentum" | "breakdown_retest" | null;
+  setupType: "early_momentum" | "breakdown_retest" | "pullback_rejection" | null;
   score: number;
   entry: number | null;
   stopLoss: number | null;
@@ -148,6 +148,7 @@ export function evaluateScalp(input: ScalpInput): ScalpResult {
 
   const closes5 = m5.map((c) => c.close);
   const emaFast = ema(closes5, 8);
+  const emaSlow = ema(closes5, 21);
   const emaPrev = ema(closes5.slice(0, -3), 8);
   const momentumDown = emaFast !== null && emaPrev !== null &&
     emaFast < emaPrev && last1.close < last1.open && last1.close < m1[m1.length - 2].close;
@@ -166,9 +167,22 @@ export function evaluateScalp(input: ScalpInput): ScalpResult {
     mark <= swingLow + atr5 * 0.35 && mark >= swingLow - atr5 * 0.25 &&
     last1.close < last1.open;
 
-  let setupType: "early_momentum" | "breakdown_retest" | null = null;
+  // A second entry path catches bearish pullback continuations that do not
+  // produce a fresh breakdown. Require a bearish 5m EMA structure, a pullback
+  // into the fast EMA area, and a closed 1m rejection candle.
+  const previous1 = m1[m1.length - 2];
+  const bearishStructure = emaFast !== null && emaSlow !== null && emaFast < emaSlow && last5.close < emaSlow;
+  const pullbackZone = emaFast !== null && mark >= emaFast - atr5 * 0.15 && mark <= emaFast + atr5 * 0.45;
+  const rejectionCandle = last1.close < last1.open &&
+    last1.close < previous1.close &&
+    (last1.high - Math.max(last1.open, last1.close)) >= Math.max(last1.close - last1.low, input.tick);
+  const pullbackRejection = bearishStructure && pullbackZone && rejectionCandle &&
+    dropFromHigh < 0.02 && !exhausted;
+
+  let setupType: "early_momentum" | "breakdown_retest" | "pullback_rejection" | null = null;
   if (retest && volExpand >= 1.1) setupType = "breakdown_retest";
-  else if (momentumDown && volExpand >= 1.15 && dropFromHigh < 0.012) setupType = "early_momentum";
+  else if (pullbackRejection && volExpand >= 0.8) setupType = "pullback_rejection";
+  else if (momentumDown && volExpand >= 1.0 && dropFromHigh < 0.012) setupType = "early_momentum";
   if (!setupType) {
     return { ok: false, reason: "NO_FIRST_TRIGGER", telemetry: blank(input.symbol, "NO_FIRST_TRIGGER") };
   }
@@ -213,7 +227,7 @@ export function evaluateScalp(input: ScalpInput): ScalpResult {
 
   const expectedNetProfitPct = (rewardDistance / entry - roundTripCostPct) * 100;
   const score = Math.round(
-    (setupType === "breakdown_retest" ? 35 : 30) +
+    (setupType === "breakdown_retest" ? 35 : setupType === "pullback_rejection" ? 33 : 30) +
     Math.min(20, volExpand * 8) +
     Math.min(15, (1 - spread / mark / 0.003) * 15) +
     (momentumDown ? 15 : 0),
