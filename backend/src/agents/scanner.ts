@@ -52,7 +52,14 @@ export class ScannerAgent extends BaseAgent {
         const avgVol = volumes.slice(-11, -1).reduce((s: number, v: number) => s + v, 0) / 10;
         const volExpand = avgVol > 0 ? (volumes.at(-1) || 0) / avgVol : 0;
         const early = last < prev && drop < 0.012 && volExpand >= 1.1;
-        const score = early ? 60 + Math.min(30, volExpand * 10) + Math.max(0, 12 - drop * 1000) : 20;
+        const bearishTrend = ema20 !== undefined && ema50 !== undefined && ema20 < ema50 && last < ema20;
+        const bearishMomentum = last < prev && (rsi14 ?? 50) < 55;
+        const trendScore = bearishTrend ? 48 : 0;
+        const momentumScore = bearishMomentum ? 18 : 0;
+        const volumeScore = Math.min(18, Math.max(0, volExpand) * 6);
+        const volatilityScore = atrVal > 0 && last > 0 ? Math.min(10, (atrVal / last) * 1000) : 0;
+        const earlyScore = early ? 8 : 0;
+        const score = trendScore + momentumScore + volumeScore + volatilityScore + earlyScore;
         const volume24h = Number(ticker?.volume ?? ticker?.turnover ?? ticker?.volume_24h ?? ticker?.result?.volume);
 
         ranked.push({ symbol: p.symbol, productId: p.id, score, ema20, ema50, rsi14, atr: atrVal, lastClose: last, volume24h: Number.isFinite(volume24h) ? volume24h : null, earlyMomentum: early });
