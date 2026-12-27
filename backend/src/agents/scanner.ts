@@ -57,7 +57,9 @@ export class ScannerAgent extends BaseAgent {
         const trendScore = bearishTrend ? 48 : 0;
         const momentumScore = bearishMomentum ? 18 : 0;
         const volumeScore = Math.min(18, Math.max(0, volExpand) * 6);
-        const volatilityScore = atrVal > 0 && last > 0 ? Math.min(10, (atrVal / last) * 1000) : 0;
+        const volatilityScore = typeof atrVal === "number" && Number.isFinite(atrVal) && atrVal > 0 && last > 0
+          ? Math.min(10, (atrVal / last) * 1000)
+          : 0;
         const earlyScore = early ? 8 : 0;
         const score = trendScore + momentumScore + volumeScore + volatilityScore + earlyScore;
         const volume24h = Number(ticker?.volume ?? ticker?.turnover ?? ticker?.volume_24h ?? ticker?.result?.volume);
