@@ -179,7 +179,7 @@ export default function App() {
     <div className="command-shell">
       <header className="px-6 py-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3"><span className="live-dot" /><div><h1 className="text-xl font-semibold tracking-[0.2em]">{bot === "intelligence" ? "INTELLIGENCE" : bot === "shortline" ? "SHORTLINE" : "CANDLEGUARD"}</h1>
-          <p className="text-xs text-cyan-200/70">LIVE · SHORT · Isolated · Max 1 · 2% · 3x</p></div></div>
+          <p className="text-xs text-cyan-200/70">LIVE · SHORT · Isolated · Max 1 · 1% risk cap · 3x</p></div></div>
         <div className="text-sm text-slate-300 flex gap-4 items-center">
           <span>Exchange: {account?.connected ? "connected" : "unavailable"}</span>
           <span>State: {state}</span>
